@@ -1,0 +1,66 @@
+package com.drts.tv.data
+
+/** Разбор M3U-плейлиста: #EXTINF атрибуты, #EXTGRP, catchup-атрибуты, url-tvg из шапки. */
+object M3u {
+    private val attrRe = Regex("""([A-Za-z][A-Za-z0-9_-]*)="([^"]*)"""")
+
+    fun parse(text: String): ParsedPlaylist {
+        val channels = mutableListOf<ParsedChannel>()
+        var header = emptyMap<String, String>()
+        var pending: Map<String, String>? = null
+        var pendingName = ""
+        var pendingGroup = ""
+        var extgrp = ""
+        var auto = 0
+        var sawExtinf = true
+
+        text.lineSequence().forEach { rawLine ->
+            val line = rawLine.trim().removePrefix("\uFEFF")
+            if (line.isEmpty()) return@forEach
+            if (line.startsWith("#EXTM3U")) {
+                header = attrRe.findAll(line).associate { it.groupValues[1].lowercase() to it.groupValues[2] }
+            } else if (line.startsWith("#EXTINF")) {
+                val attrs = attrRe.findAll(line).associate { it.groupValues[1].lowercase() to it.groupValues[2] }
+                val comma = line.lastIndexOf(',')
+                pendingName = if (comma >= 0) line.substring(comma + 1).trim() else ""
+                pending = attrs
+                pendingGroup = ""
+                extgrp = ""
+                sawExtinf = true
+            } else if (line.startsWith("#EXTGRP:")) {
+                extgrp = line.removePrefix("#EXTGRP:").trim()
+            } else if (line.startsWith("#")) {
+                // прочие директивы игнорируем
+            } else {
+                val attrs = pending
+                if (attrs == null && !sawExtinf) {
+                    auto++
+                    channels += ParsedChannel(
+                        group = extgrp.ifBlank { "Без группы" }, num = auto,
+                        name = "Канал $auto", logo = "", streamUrl = line
+                    )
+                } else if (attrs != null) {
+                    auto++
+                    val name = pendingName.ifBlank { attrs["tvg-name"].orEmpty().ifBlank { "Канал $auto" } }
+                    val group = attrs["group-title"].orEmpty().ifBlank { extgrp }.ifBlank { "Без группы" }
+                    val num = attrs["tvg-chno"]?.toIntOrNull() ?: auto
+                    channels += ParsedChannel(
+                        group = group,
+                        num = num,
+                        name = name,
+                        logo = attrs["tvg-logo"].orEmpty(),
+                        streamUrl = line,
+                        tvgId = attrs["tvg-id"].orEmpty(),
+                        catchupMode = attrs["catchup"].orEmpty(),
+                        catchupDays = attrs["catchup-days"]?.toIntOrNull() ?: 0,
+                        catchupSource = attrs["catchup-source"].orEmpty(),
+                        archiveMinutes = 0,
+                    )
+                }
+                pending = null
+            }
+        }
+        val epg = header["url-tvg"]?.split(',')?.firstOrNull()?.trim().orEmpty()
+        return ParsedPlaylist(channels = channels, epgUrl = epg, header = header)
+    }
+}

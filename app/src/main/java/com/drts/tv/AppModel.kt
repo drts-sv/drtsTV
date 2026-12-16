@@ -1,0 +1,326 @@
+package com.drts.tv
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.drts.tv.data.Channel
+import com.drts.tv.data.Db
+import com.drts.tv.data.Group
+import com.drts.tv.data.Net
+import com.drts.tv.data.Playlist
+import com.drts.tv.data.Program
+import com.drts.tv.data.Sync
+import com.drts.tv.data.Xtream
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Варианты часов на экране воспроизведения. */
+val CLOCK_MODES = listOf("выкл", "вкл", "на фоне", "без фона (белые в обводке)")
+
+/** Варианты списков EPG (выбор в настройках). */
+data class EpgSrc(val key: String, val label: String, val url: String)
+val EPG_SOURCES = listOf(
+    EpgSrc("doas", "iptvx.one — бесплатный (2–3 дня, doas.top)", "https://doas.top/epg.xml.gz"),
+    EpgSrc("epgx", "epgx.net — бесплатный (2–3 дня)", "https://epgx.net/epg.xml.gz"),
+    EpgSrc("playlist", "из плейлиста (url-tvg)", ""),
+)
+
+/** Состояние приложения: плейлисты, группы, каналы, синхронизация. */
+class AppModel(private val app: Context, private val scope: CoroutineScope) {
+    val db = Db(app)
+    private val prefs = app.getSharedPreferences("tv", Context.MODE_PRIVATE)
+
+    var playlists by mutableStateOf<List<Playlist>>(emptyList()); private set
+    var active by mutableStateOf<Playlist?>(null); private set
+    var groups by mutableStateOf<List<Group>>(emptyList()); private set
+    var groupId by mutableStateOf<Long?>(null); private set   // null — все каналы, -1L — избранное
+    var channels by mutableStateOf<List<Channel>>(emptyList()); private set
+    var booted by mutableStateOf(false); private set
+    var syncStage by mutableStateOf<String?>(null)
+    var syncError by mutableStateOf<String?>(null)
+
+    // ---------- настройки ----------
+    /** Период автообновления телепрограммы, часы (0 — только вручную). */
+    var epgPeriodHours by mutableStateOf(prefs.getInt("epg_period_h", 3)); private set
+    /** Часы на экране воспроизведения: 0 — выкл, 1 — вкл, 2 — на фоне, 3 — без фона (белые в обводке). */
+    var clockMode by mutableStateOf(
+        if (prefs.contains("clock_mode")) prefs.getInt("clock_mode", 1)
+        else if (prefs.getBoolean("player_clock", true)) 1 else 0
+    ); private set
+    fun applyClockMode(m: Int) {
+        clockMode = ((m % CLOCK_MODES.size) + CLOCK_MODES.size) % CLOCK_MODES.size
+        prefs.edit().putInt("clock_mode", clockMode).apply()
+    }
+    fun cycleClock(dir: Int) = applyClockMode(clockMode + dir)
+    var epgUpdating by mutableStateOf(false); private set
+    var epgStage by mutableStateOf<String?>(null)
+    var epgVersion by mutableStateOf(0); private set
+
+    fun setEpgPeriod(h: Int) { epgPeriodHours = h; prefs.edit().putInt("epg_period_h", h).apply() }
+
+    /** Выбранный список EPG (см. EPG_SOURCES). */
+    var epgSource by mutableStateOf(prefs.getString("epg_source", "doas") ?: "doas"); private set
+    fun chooseEpgSource(key: String) {
+        epgSource = key
+        prefs.edit().putString("epg_source", key).putString("epg_applied", key).apply()
+        refreshEpg()
+    }
+    fun epgUrlFor(pl: Playlist): String {
+        val src = EPG_SOURCES.firstOrNull { it.key == epgSource }
+        return if (src == null || src.url.isEmpty()) pl.epgUrl else src.url
+    }
+
+    // Плеер живёт всё время работы приложения: при выходе в гид звук текущего канала продолжает играть.
+    private var exo: ExoPlayer? = null
+    fun ensurePlayer(): ExoPlayer {
+        exo?.let { return it }
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent(Net.UA)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15000)
+            .setReadTimeoutMs(15000)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15000, 45000, 1500, 3000)
+            .build()
+        val p = ExoPlayer.Builder(app)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+            .setLoadControl(loadControl)
+            .build()
+        exo = p
+        return p
+    }
+
+    /** Полностью останавливает и освобождает плеер (выход из приложения). */
+    fun releasePlayer() {
+        try { exo?.stop(); exo?.release() } catch (_: Exception) {}
+        exo = null
+    }
+
+    // Приложение ушло в фон (Home) — ставим на паузу, при возврате продолжаем.
+    private var pausedInBackground = false
+    fun pauseForBackground() {
+        exo?.let { if (it.isPlaying) { pausedInBackground = true; it.pause() } }
+    }
+    fun resumeFromBackground() {
+        if (pausedInBackground) { pausedInBackground = false; exo?.play() }
+    }
+
+    /** Автозапуск последнего просмотренного канала при старте приложения. */
+    var autoStartLast by mutableStateOf(prefs.getBoolean("autostart", true)); private set
+    var lastChannelId by mutableStateOf(prefs.getLong("last_channel", 0L)); private set
+    fun toggleAutoStart() { autoStartLast = !autoStartLast; prefs.edit().putBoolean("autostart", autoStartLast).apply() }
+    var lastChannel by mutableStateOf<Channel?>(null); private set
+    fun setLastChannel(id: Long, name: String = "") {
+        if (id != lastChannelId) { lastChannelId = id; prefs.edit().putLong("last_channel", id).apply() }
+        if (name.isNotEmpty() && prefs.getString("last_channel_name", "") != name) {
+            prefs.edit().putString("last_channel_name", name).apply()
+        }
+    }
+
+    fun boot() {
+        Net.bindVpn(app)
+        scope.launch {
+            var pls = withContext(Dispatchers.IO) { db.playlists() }
+            // Локальный файл плейлиста в папке приложения подхватываем автоматически:
+            // /sdcard/Android/data/com.drts.tv/files/playlist.m3u8
+            val localFile = java.io.File(app.getExternalFilesDir(null), "playlist.m3u8")
+            if (localFile.exists() && localFile.length() > 0) {
+                val localUrl = "file://" + localFile.absolutePath
+                if (pls.none { it.url == localUrl }) {
+                    val pl = Playlist(kind = "M3U", name = "playlist.m3u8", url = localUrl, updatedAt = 0L)
+                    val id = withContext(Dispatchers.IO) { db.addPlaylist(pl) }
+                    pls = withContext(Dispatchers.IO) { db.playlists() }
+                    prefs.edit().putLong("last_playlist", id).apply()
+                    val saved = pls.firstOrNull { it.id == id }
+                    if (saved != null) sync(saved)
+                }
+            }
+            playlists = pls
+            val lastId = prefs.getLong("last_playlist", -1L)
+            val pl = pls.firstOrNull { it.id == lastId } ?: pls.firstOrNull()
+            if (pl != null) {
+                if (pl.updatedAt == 0L) sync(pl) else {
+                    loadPlaylist(pl)
+                    lastChannel = withContext(Dispatchers.IO) {
+                        // после обновления плейлиста id каналов меняются — ищем ещё и по имени
+                        val lcId = prefs.getLong("last_channel", 0L)
+                        val lcName = prefs.getString("last_channel_name", "") ?: ""
+                        db.channelByName(pl.id, lcName)
+                            ?: db.channelById(lcId)?.takeIf { it.playlistId == pl.id }
+                    }
+                    // автообновление телепрограммы по периоду из настроек (0 — вручную)
+                    val per = epgPeriodHours
+                    val applied = prefs.getString("epg_applied", "")
+                    val age = System.currentTimeMillis() - prefs.getLong("epg_updated_at", 0L)
+                    if ((per > 0 && age > per * 3600_000L) || applied != epgSource) {
+                        prefs.edit().putString("epg_applied", epgSource).apply()
+                        refreshEpg()
+                    }
+                }
+            }
+            booted = true
+        }
+    }
+
+    fun loadPlaylist(pl: Playlist) {
+        active = pl
+        prefs.edit().putLong("last_playlist", pl.id).apply()
+        groupId = null
+        scope.launch {
+            val (g, ch) = withContext(Dispatchers.IO) { db.groups(pl.id) to db.channels(pl.id) }
+            groups = g
+            channels = ch
+        }
+    }
+
+    fun setGroup(id: Long?) {
+        groupId = id
+        val pl = active ?: return
+        scope.launch {
+            val ch = withContext(Dispatchers.IO) {
+                if (id == -1L) db.channels(pl.id, null, favoritesOnly = true) else db.channels(pl.id, id)
+            }
+            channels = ch
+        }
+    }
+
+    /** Полный цикл: скачать плейлист, сохранить, загрузить EPG. */
+    fun sync(pl: Playlist, onDone: (Boolean) -> Unit = {}) {
+        scope.launch {
+            syncError = null
+            syncStage = "Загрузка плейлиста…"
+            try {
+                val stats = withContext(Dispatchers.IO) {
+                    Sync.sync(app, pl) { st ->
+                        scope.launch(Dispatchers.Main) { syncStage = st }
+                    }
+                }
+                android.util.Log.i("drtsTV", "sync ok: channels=${stats.channels} groups=${stats.groups} programs=${stats.programs} epgErr=${stats.epgError}")
+                prefs.edit().putLong("epg_updated_at", System.currentTimeMillis()).apply()
+                epgVersion += 1
+                syncStage = null
+                val pls = withContext(Dispatchers.IO) { db.playlists() }
+                playlists = pls
+                val fresh = withContext(Dispatchers.IO) { db.playlists().firstOrNull { it.id == pl.id } }
+                if (fresh != null) loadPlaylist(fresh)
+                onDone(true)
+            } catch (e: Exception) {
+                syncStage = null
+                syncError = e.message ?: e.javaClass.simpleName
+                android.util.Log.e("drtsTV", "sync failed: ${e.javaClass.simpleName}: ${e.message}", e)
+                onDone(false)
+            }
+        }
+    }
+
+    /** Обновить только телепрограмму (EPG), с полупрозрачной анимацией на экране. */
+    fun refreshEpg() {
+        if (epgUpdating) return
+        val pl = active ?: return
+        scope.launch {
+            epgUpdating = true
+            epgStage = "Телепрограмма обновляется"
+            try {
+                val n = withContext(Dispatchers.IO) {
+                    Sync.syncEpg(app, pl.copy(epgUrl = epgUrlFor(pl))) { st -> scope.launch(Dispatchers.Main) { epgStage = st } }
+                }
+                prefs.edit().putLong("epg_updated_at", System.currentTimeMillis()).apply()
+                epgVersion += 1
+                android.util.Log.i("drtsTV", "epg refresh ok: programs=$n")
+            } catch (e: Exception) {
+                android.util.Log.w("drtsTV", "epg refresh failed: ${e.javaClass.simpleName}: ${e.message}")
+                syncError = "Телепрограмма: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                epgStage = null
+                epgUpdating = false
+            }
+        }
+    }
+
+    fun addM3u(url: String, epg: String = "") {
+        val pl = Playlist(
+            kind = "M3U",
+            name = url.substringAfterLast('/').substringBefore('?').ifBlank { "Плейлист" },
+            url = url.trim(), epgUrl = epg.trim(),
+            updatedAt = System.currentTimeMillis()
+        )
+        syncStage = "Загрузка плейлиста…"
+        scope.launch {
+            val id = withContext(Dispatchers.IO) { db.addPlaylist(pl) }
+            val saved = pl.copy(id = id)
+            playlists = withContext(Dispatchers.IO) { db.playlists() }
+            sync(saved)
+        }
+    }
+
+    fun addXtream(host: String, user: String, pass: String) {
+        val h = host.trim().let { if (it.startsWith("http")) it else "http://$it" }
+        val pl = Playlist(kind = "XTREAM", name = user.trim(), host = h, user = user.trim(), pass = pass.trim(), updatedAt = System.currentTimeMillis())
+        syncStage = "Загрузка плейлиста…"
+        scope.launch {
+            val id = withContext(Dispatchers.IO) { db.addPlaylist(pl) }
+            val saved = pl.copy(id = id)
+            playlists = withContext(Dispatchers.IO) { db.playlists() }
+            sync(saved)
+        }
+    }
+
+    fun deletePlaylist(pl: Playlist) {
+        scope.launch {
+            withContext(Dispatchers.IO) { db.deletePlaylist(pl.id) }
+            val pls = withContext(Dispatchers.IO) { db.playlists() }
+            playlists = pls
+            if (active?.id == pl.id) {
+                val next = pls.firstOrNull()
+                if (next != null) loadPlaylist(next) else { active = null; groups = emptyList(); channels = emptyList() }
+            }
+        }
+    }
+
+    fun toggleFavorite(ch: Channel) {
+        val nf = !ch.favorite
+        channels = channels.map { if (it.id == ch.id) it.copy(favorite = nf) else it }
+        scope.launch { withContext(Dispatchers.IO) { db.setFavorite(ch.id, nf) } }
+    }
+
+    fun programsWindow(from: Long, to: Long, onResult: (Map<Long, List<Program>>) -> Unit) {
+        val ids = channels.map { it.id }
+        if (ids.isEmpty()) { onResult(emptyMap()); return }
+        scope.launch {
+            val map = withContext(Dispatchers.IO) { db.programsFor(ids, from, to) }
+            onResult(map)
+        }
+    }
+
+    suspend fun loadPrograms(from: Long, to: Long): Map<Long, List<Program>> {
+        val ids = channels.map { it.id }
+        if (ids.isEmpty()) return emptyMap()
+        return withContext(Dispatchers.IO) { db.programsFor(ids, from, to) }
+    }
+
+    suspend fun currentProgram(channelId: Long, now: Long): Program? =
+        withContext(Dispatchers.IO) { db.currentProgram(channelId, now) }
+
+    suspend fun nextProgram(channelId: Long, now: Long): Program? =
+        withContext(Dispatchers.IO) { db.nextProgram(channelId, now) }
+
+    fun reloadAfterExternalChange() {
+        scope.launch {
+            playlists = withContext(Dispatchers.IO) { db.playlists() }
+            active?.let { pl ->
+                val fresh = playlists.firstOrNull { it.id == pl.id } ?: pl
+                val (g, ch) = withContext(Dispatchers.IO) { db.groups(pl.id) to db.channels(pl.id) }
+                active = fresh
+                groups = g
+                channels = ch
+            }
+        }
+    }
+}

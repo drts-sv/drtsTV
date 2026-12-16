@@ -1,0 +1,101 @@
+package com.drts.tv.data
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.zip.GZIPInputStream
+
+/** HTTP без сторонних библиотек: редиректы, gzip, таймауты, свой User-Agent. */
+object Net {
+    const val UA = "drtsTV/1.0"
+
+    @Volatile
+    private var boundVpn: Boolean = false
+
+    /**
+     * На Mi TV провайдер доступен только через VPN (Amnezia), а он может быть
+     * per-app. Привязываем процесс к VPN-сети, чтобы и HTTP, и ExoPlayer шли туда.
+     * Возвращает true, если процесс привязан к VPN.
+     */
+    fun bindVpn(app: Context): Boolean {
+        return try {
+            val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val vpn = cm.allNetworks.firstOrNull { n ->
+                val caps = cm.getNetworkCapabilities(n) ?: return@firstOrNull false
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            }
+            if (vpn != null) {
+                val ok = cm.bindProcessToNetwork(vpn)
+                if (ok) boundVpn = true
+                android.util.Log.i("drtsTV", "bindVpn: vpn found, bound=$ok")
+                ok
+            } else {
+                if (boundVpn) {
+                    cm.bindProcessToNetwork(null)
+                    boundVpn = false
+                    android.util.Log.i("drtsTV", "bindVpn: vpn gone, unbound")
+                }
+                false
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("drtsTV", "bindVpn failed: ${e.message}")
+            false
+        }
+    }
+
+    fun open(urlStr: String, timeoutMs: Int = 30000): InputStream {
+        val raw = urlStr.trim()
+        if (raw.startsWith("file:", ignoreCase = true)) {
+            val path = android.net.Uri.parse(raw).path ?: raw.removePrefix("file://")
+            return java.io.BufferedInputStream(java.io.FileInputStream(java.io.File(path)))
+        }
+        var current = raw
+        var redirects = 0
+        while (true) {
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                connectTimeout = minOf(timeoutMs, 20000)
+                readTimeout = timeoutMs
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", UA)
+                setRequestProperty("Accept", "*/*")
+            }
+            val code = conn.responseCode
+            if (code in 301..308) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank() || ++redirects > 5) error("Слишком много редиректов")
+                current = if (loc.startsWith("http")) loc else URL(URL(current), loc).toString()
+                continue
+            }
+            if (code !in 200..299) {
+                conn.disconnect()
+                error("HTTP $code")
+            }
+            var ins: InputStream = conn.inputStream
+            val enc = conn.getHeaderField("Content-Encoding")
+            if (enc != null && enc.contains("gzip", ignoreCase = true)) {
+                ins = GZIPInputStream(ins)
+            } else {
+                ins = java.io.BufferedInputStream(ins)
+                ins.mark(2)
+                val b0 = ins.read()
+                val b1 = ins.read()
+                ins.reset()
+                if (b0 == 0x1f && b1 == 0x8b) ins = GZIPInputStream(ins)
+            }
+            return ins
+        }
+    }
+
+    fun getText(url: String, timeoutMs: Int = 30000): String {
+        open(url, timeoutMs).use { ins ->
+            val bos = ByteArrayOutputStream()
+            ins.copyTo(bos, 64 * 1024)
+            return bos.toByteArray().toString(Charsets.UTF_8)
+        }
+    }
+}
