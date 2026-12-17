@@ -34,13 +34,7 @@ object Sync {
         var epgError: String? = null
         if (epgUrl.isNotBlank()) {
             try {
-                onStage("Загрузка телепрограммы…")
-                db.clearPrograms(pl.id)
-                val keys = db.channelKeys(pl.id)
-                Net.open(epgUrl, 120000).use { ins ->
-                    val r = Epg.loadInto(ins, keys, db, onProgress = { n -> onStage("Телепрограмма: $n передач…") })
-                    programs = r.programs
-                }
+                programs = fetchEpg(ctx, epgUrl, pl.id, db, onStage)
             } catch (e: Exception) {
                 epgError = e.message ?: e.javaClass.simpleName
                 android.util.Log.w("drtsTV", "epg error: ${e.javaClass.simpleName}: ${e.message}")
@@ -50,6 +44,27 @@ object Sync {
         return Stats(channels = count, groups = groups, programs = programs, epgError = epgError)
     }
 
+    /** Скачивает XMLTV в tmp, затем заменяет телепрограмму. Процент готовности — в onStage. */
+    private fun fetchEpg(
+        ctx: android.content.Context,
+        epgUrl: String,
+        playlistId: Long,
+        db: Db,
+        onStage: (String) -> Unit,
+    ): Int {
+        onStage("Телепрограмма: загрузка…")
+        val tmp = java.io.File(ctx.cacheDir, "epg_download.tmp")
+        Net.open(epgUrl, 120000).use { ins -> tmp.outputStream().use { out -> ins.copyTo(out) } }
+        val total = tmp.length()
+        db.clearPrograms(playlistId)
+        val keys = db.channelKeys(playlistId)
+        tmp.inputStream().use { ins ->
+            val r = Epg.loadInto(ins, keys, db, totalBytes = total, onPercent = { p -> onStage("Телепрограмма: $p%") })
+            tmp.delete()
+            return r.programs
+        }
+    }
+
     /** Только телепрограмма (EPG) для уже загруженного плейлиста. */
     fun syncEpg(ctx: android.content.Context, pl: Playlist, onStage: (String) -> Unit = {}): Int {
         val db = Db(ctx)
@@ -57,17 +72,8 @@ object Sync {
             Net.bindVpn(ctx)
             val epgUrl = pl.epgUrl.trim()
             if (epgUrl.isEmpty()) return 0
-            onStage("Загрузка телепрограммы")
             // Сначала скачиваем файл целиком: старую программу не трогаем, пока новая не получена.
-            val tmp = java.io.File(ctx.cacheDir, "epg_download.tmp")
-            Net.open(epgUrl, 120000).use { ins -> tmp.outputStream().use { out -> ins.copyTo(out) } }
-            db.clearPrograms(pl.id)
-            val keys = db.channelKeys(pl.id)
-            tmp.inputStream().use { ins ->
-                val r = Epg.loadInto(ins, keys, db, onProgress = { n -> onStage("Телепрограмма: $n передач") })
-                tmp.delete()
-                return r.programs
-            }
+            return fetchEpg(ctx, epgUrl, pl.id, db, onStage)
         } finally {
             db.close()
         }

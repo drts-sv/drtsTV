@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<title>drtsTV — гид (концепт по мотивам TiviMate)</title>
+<style>
+  :root{
+    --bg:#0B1016; --bg2:#111821; --panel:#161D26; --panel2:#1D2632; --hi:#2B3948;
+    --accent:#3EA6FF; --accent2:#7CC4FF; --text:#F1F3F5; --text2:#93A0AE; --border:rgba(255,255,255,.08);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{background:#05080B;color:var(--text);font-family:"Segoe UI",Roboto,Arial,sans-serif}
+  #wrap{width:100%;overflow:hidden}
+  #stage{width:1280px;height:720px;transform-origin:top left;position:relative;overflow:hidden;
+    background:radial-gradient(120% 90% at 20% 10%, #1b2a3a 0%, #0d141c 55%, #080c11 100%);}
+  /* размытая подложка «видео» */
+  #videoBg{position:absolute;inset:-40px;filter:blur(38px) saturate(1.2);opacity:.55;
+    background:
+      radial-gradient(50% 60% at 25% 30%, #5a3fa8 0%, transparent 70%),
+      radial-gradient(40% 50% at 60% 55%, #3b7bd6 0%, transparent 70%),
+      radial-gradient(40% 40% at 80% 25%, #b0476e 0%, transparent 70%),
+      #0c1219;}
+  #scrim{position:absolute;inset:0;background:linear-gradient(180deg, rgba(8,12,17,.72), rgba(8,12,17,.86))}
+
+  .layer{position:absolute;inset:0}
+
+  /* ── левая рейка иконок ── */
+  #rail{position:absolute;left:0;top:0;bottom:0;width:56px;display:flex;flex-direction:column;
+    align-items:center;gap:26px;padding-top:22px;background:rgba(10,15,21,.55);border-right:1px solid var(--border)}
+  #rail .ico{width:36px;height:36px;border-radius:10px;display:flex;align-items:center;justify-content:center;
+    color:var(--text2);font-size:18px;position:relative}
+  #rail .ico.on{color:var(--text);background:rgba(62,166,255,.16);box-shadow:inset 0 0 0 1px rgba(62,166,255,.45)}
+  #rail .grow{flex:1}
+  #rail .logo{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,#3EA6FF,#2b6fd6);
+    display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;color:#06121F;margin-bottom:4px}
+
+  /* ── группы ── */
+  #groups{position:absolute;left:56px;top:0;bottom:0;width:236px;padding:104px 10px 0 6px;
+    display:flex;flex-direction:column;gap:4px;overflow:hidden}
+  .grp{height:44px;display:flex;align-items:center;padding:0 16px;border-radius:10px;font-size:17px;color:#C9D2DB;
+    white-space:nowrap;cursor:pointer;transition:.15s}
+  .grp.on{background:linear-gradient(90deg,#EAF1F8,#D9E4EE);color:#0B1117;font-weight:600}
+  .grp .n{margin-left:auto;font-size:12px;color:var(--text2)}
+  .grp.on .n{color:#4a5763}
+
+  /* ── зона предпросмотра ── */
+  #preview{position:absolute;left:304px;right:26px;top:22px;height:182px;display:flex;gap:22px}
+  #pvVideo{width:322px;height:182px;border-radius:14px;overflow:hidden;position:relative;flex:0 0 auto;
+    box-shadow:0 14px 40px rgba(0,0,0,.55), inset 0 0 0 1px var(--border);
+    background:
+      radial-gradient(70% 90% at 70% 25%, #6a8fe0 0%, transparent 60%),
+      radial-gradient(70% 90% at 20% 80%, #8a3f7a 0%, transparent 60%),
+      linear-gradient(140deg,#27406e,#3a2a5e 60%,#1b2233);}
+  #pvVideo .chlogo{position:absolute;left:12px;top:10px;font-size:11px;font-weight:700;letter-spacing:.04em;
+    background:rgba(0,0,0,.45);padding:3px 8px;border-radius:6px;color:#dfe9f5}
+  #pvVideo .live{position:absolute;right:10px;bottom:10px;font-size:11px;font-weight:700;color:#fff;
+    background:rgba(0,0,0,.5);padding:3px 8px;border-radius:6px;display:flex;align-items:center;gap:6px}
+  #pvVideo .live i{width:7px;height:7px;border-radius:50%;background:#ff5b5b;display:block}
+  #pvInfo{flex:1;min-width:0;padding-top:2px}
+  #pvTop{display:flex;align-items:baseline;gap:12px}
+  #pvTitle{font-size:27px;font-weight:700;letter-spacing:-.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #pvMeta{margin-top:7px;display:flex;align-items:center;gap:12px;color:#D5DDE6;font-size:16px}
+  #pvMeta .line{width:52px;height:2px;background:rgba(255,255,255,.35);border-radius:2px;display:inline-block}
+  #pvMeta .ch{margin-left:auto;color:var(--text2);font-size:15px;display:flex;align-items:center;gap:8px}
+  #pvMeta .star{color:#FFD166;font-size:17px}
+  #pvDesc{margin-top:10px;color:#B9C4CF;font-size:15px;line-height:1.42;max-height:82px;overflow:hidden}
+  #pvBadge{margin-left:auto;align-self:flex-start;font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;
+    background:rgba(62,166,255,.18);color:var(--accent2);box-shadow:inset 0 0 0 1px rgba(62,166,255,.4);display:none}
+
+  /* ── сетка ── */
+  #grid{position:absolute;left:304px;right:0;top:222px;bottom:0;display:flex;flex-direction:column}
+  #timeHead{height:34px;position:relative;flex:0 0 auto;color:#B7C2CD;font-size:14px;font-weight:600}
+  #timeHead .date{position:absolute;left:0;top:6px;color:#DCE4EC;font-weight:600}
+  #timeHead .mk{position:absolute;top:6px;transform:translateX(-50%);color:#C3CDD8}
+  #rows{position:relative;flex:1;overflow:hidden}
+  #chanCol{position:absolute;left:0;top:0;bottom:0;width:244px;z-index:2;
+    background:linear-gradient(90deg, rgba(13,19,26,.86), rgba(13,19,26,.62));border-right:1px solid var(--border)}
+  .crow{position:absolute;left:0;right:0;height:82px;display:flex;align-items:center;gap:10px;padding:0 10px 0 8px;
+    border-bottom:1px solid rgba(255,255,255,.05);cursor:pointer}
+  .crow .num{width:22px;text-align:right;color:var(--text2);font-size:15px;font-weight:600}
+  .crow .lg{width:42px;height:30px;border-radius:6px;display:flex;align-items:center;justify-content:center;
+    font-size:9px;font-weight:800;letter-spacing:.02em;color:#fff;flex:0 0 auto}
+  .crow .nm{font-size:17px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+  .crow .play{color:var(--accent);font-size:13px;display:none}
+  .crow .clock{color:#8794A2;font-size:15px}
+  .crow.on{background:rgba(43,57,72,.72)}
+  .crow.on .nm{color:#fff}
+  .crow.playing .nm{color:var(--accent2)}
+  .crow.playing .play{display:block}
+
+  #progArea{position:absolute;left:244px;right:0;top:0;bottom:0;overflow:hidden}
+  #progInner{position:absolute;left:0;top:0;bottom:0}
+  .prow{position:absolute;left:0;right:0;height:82px;border-bottom:1px solid rgba(255,255,255,.05)}
+  .slot{position:absolute;top:6px;height:70px;border-radius:11px;padding:7px 10px;overflow:hidden;cursor:pointer;
+    background:rgba(29,38,50,.82);box-shadow:inset 0 0 0 1px rgba(255,255,255,.055);
+    transition:background .12s, box-shadow .12s, transform .12s}
+  .slot .t{font-size:14.5px;font-weight:600;line-height:1.22;color:#E7EDF3;display:-webkit-box;-webkit-line-clamp:3;
+    -webkit-box-orient:vertical;overflow:hidden}
+  .slot .tm{position:absolute;left:10px;bottom:6px;font-size:11px;color:#8B98A6}
+  .slot .bar{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.12)}
+  .slot .bar i{display:block;height:100%;background:var(--accent)}
+  .slot.dim{background:rgba(22,29,39,.55)}
+  .slot.dim .t{color:#9EAAB6}
+  .slot.now{background:linear-gradient(180deg, rgba(58,74,92,.96), rgba(45,59,75,.94));box-shadow:inset 0 0 0 1px rgba(124,196,255,.28)}
+  .slot.sel{background:linear-gradient(180deg, rgba(78,98,120,.98), rgba(58,75,95,.96));
+    box-shadow:0 0 0 2px #F2F7FC, 0 10px 26px rgba(0,0,0,.45);transform:scale(1.02);z-index:5}
+  .slot.sel .t{color:#fff}
+  .slot.wide .t{-webkit-line-clamp:2}
+  .slot.narrow{padding:7px 6px}
+  .slot.narrow .t{display:none}
+  .slot.narrow .tm{left:6px;bottom:8px;font-size:10.5px}
+  /* линия «сейчас» */
+  #nowLine{position:absolute;top:0;bottom:0;width:0;z-index:4;pointer-events:none}
+  #nowLine i{position:absolute;top:0;bottom:0;left:0;width:1px;background:rgba(255,255,255,.55)}
+  #nowLine b{position:absolute;top:-2px;left:-3px;width:7px;height:7px;border-radius:50%;background:#fff}
+  #nowBadge{position:absolute;top:-26px;left:-24px;font-size:11px;font-weight:700;color:#0B1117;background:#F2F7FC;
+    padding:2px 6px;border-radius:6px}
+
+  /* подсказка снизу */
+  #hint{position:absolute;right:26px;bottom:10px;font-size:12px;color:rgba(255,255,255,.42);letter-spacing:.02em}
+</style>
+</head><body>
+<div id="wrap"><div id="stage">
+  <div id="videoBg"></div><div id="scrim"></div>
+
+  <div id="rail">
+    <div class="logo">tv</div>
+    <div class="ico">⌕</div>
+    <div class="ico on">▦</div>
+    <div class="ico">⌕︎</div>
+    <div class="ico">◫</div>
+    <div class="ico">↻</div>
+    <div class="ico">☆</div>
+    <div class="grow"></div>
+    <div class="ico">⚙</div>
+  </div>
+
+  <div id="groups"></div>
+
+  <div id="preview">
+    <div id="pvVideo"><div class="chlogo"></div><div class="live"><i></i>LIVE</div></div>
+    <div id="pvInfo">
+      <div id="pvTop"><div id="pvTitle"></div><div id="pvBadge"></div></div>
+      <div id="pvMeta"><span id="pvTime"></span><span class="line"></span><span id="pvLeft"></span>
+        <span class="ch"><span id="pvCh"></span><span class="star">★</span></span></div>
+      <div id="pvDesc"></div>
+    </div>
+  </div>
+
+  <div id="grid">
+    <div id="timeHead"><div class="date"></div></div>
+    <div id="rows">
+      <div id="chanCol"></div>
+      <div id="progArea"><div id="progInner"></div><div id="nowLine"><b></b><span id="nowBadge"></span><i></i></div></div>
+    </div>
+  </div>
+  <div id="hint">◄ — группы · ► — назад · ↑↓ — канал · OK — смотреть / описание (удерж.) · BACK — плеер</div>
+</div></div>
+
+<script>
+const GROUPS = [
+  {name:"Избранное", n:12}, {name:"Все каналы", n:2594}, {name:"Общие", n:38},
+  {name:"Новостные", n:24}, {name:"Кино", n:186}, {name:"Познавательные", n:74},
+  {name:"Развлекательные", n:95}, {name:"Музыка", n:41}, {name:"Детские", n:27}, {name:"Региональные", n:63},
+];
+const S = 60; // секунд в минуте условно
+const WIN = {from: 16*60, to: 19*60};           // окно гида 16:00–19:00
+const NOW = 16*60 + 58;                           // 16:58
+
+const CH = [
+  {num:1, name:"Москва 24", logo:"М24", color:"#1a1a1a", col:"#2b2b2b", clock:true, progs:[
+    {s:16*60,    d:35, t:"Специальный репортаж (Арендная ловушка)", d0:"Программа о самых актуальных событиях и тенденциях мегаполиса. Мы рассказываем о том, чем живет современный город и его жители. Только в наших репортажах все, что вы всегда хотели знать о Москве, но увидели только с помощью нашей камеры. На земле, под землей и в воздухе наши специальные корреспонденты работают для вас."},
+    {s:16*60+35, d:25, t:"Новости", d0:"Оперативные новости Москвы и области."},
+    {s:17*60,    d:25, t:"Новости", d0:"Оперативные новости Москвы и области."},
+    {s:17*60+25, d:15, t:"Техно", d0:"Технологии, которые меняют город."},
+    {s:17*60+40, d:20, t:"Новости", d0:"Оперативные новости."},
+    {s:18*60,    d:40, t:"Итоги недели", d0:"Главные события недели."},
+  ]},
+  {num:2, name:"Первый канал", logo:"1 HD", color:"#0c3f8e", clock:true, play:true, progs:[
+    {s:15*60+50, d:40, t:"Мужское / Женское", d0:"Ток-шоу о жизненных историях."},
+    {s:16*60+30, d:80, t:"> Горячий лед. Чемпионат России по фигурному катанию-2027. Мужчины. Короткая программа", d0:"Прямая трансляция чемпионата России по фигурному катанию."},
+    {s:17*60+50, d:30, t:"Вечерние новости", d0:"Главные новости дня."},
+    {s:18*60+20, d:40, t:"Время", d0:"Информационная программа."},
+  ]},
+  {num:3, name:"Россия 1", logo:"РОССИЯ 1", color:"#b3141b", bg:"#d41f27", clock:true, progs:[
+    {s:16*60+20, d:35, t:"Вести", d0:"Главные новости страны и мира."},
+    {s:16*60+55, d:65, t:"Малахов", d0:"Ток-шоу о здоровье и жизни."},
+    {s:18*60,    d:60, t:"60 минут", d0:"Общественно-политическое ток-шоу."},
+  ]},
+  {num:4, name:"Россия 24", logo:"РОССИЯ 24", color:"#0b3f8f", bg:"#124cae", clock:true, progs:[
+    {s:16*60+45, d:25, t:"Вести", d0:"Новости."},
+    {s:17*60+10, d:45, t:"", d0:""},
+    {s:17*60+55, d:50, t:"Вести", d0:"Новости."},
+    {s:18*60+45, d:45, t:"Вести", d0:"Новости."},
+  ]},
+  {num:5, name:"РБК", logo:"РБК", color:"#0b0d10", bg:"#1591d6", clock:true, progs:[
+    {s:16*60+40, d:25, t:"Суть дела", d0:"Разбор ключевых экономических событий дня."},
+    {s:17*60+5,  d:12, t:"Главное", d0:"Главное за час."},
+    {s:17*60+17, d:40, t:"Рынки", d0:"Итоги торгов и валютный рынок."},
+    {s:18*60,    d:45, t:"ЧЭЗ", d0:"Экономика в цифрах."},
+    {s:18*60+45, d:15, t:"Главное", d0:"Главное за час."},
+  ]},
+  {num:6, name:"Мир 24", logo:"МИР", color:"#0a7a4b", bg:"#0f8a54", clock:true, progs:[
+    {s:16*60+30, d:20, t:"Пять причин", d0:"Пять причин посмотреть."},
+    {s:16*60+50, d:17, t:"Евразия. Регионы", d0:"Обзор регионов Евразии."},
+    {s:17*60+7,  d:15, t:"Вместе каждый день", d0:"Проект о людях."},
+    {s:17*60+22, d:13, t:"Предварительно", d0:"Коротко о главном."},
+    {s:17*60+35, d:13, t:"Вместе выгоднее", d0:"О сбережениях."},
+    {s:17*60+48, d:14, t:"Обманутые. Нет", d0:"Расследование."},
+    {s:18*60+2,  d:15, t:"Вместе каждый день", d0:"Проект о людях."},
+    {s:18*60+17, d:10, t:"Мир. Мнение", d0:"Мнения."},
+  ]},
+];
+
+const ROW = 82, PXM = 0.72; // px на минуту: 180 мин = 129.6 px? нет — пересчитаем от ширины
+let stage, gridW, pxMin;
+const sel = {grp: 3, ch: 0, pi: 0};
+
+const $ = s => document.querySelector(s);
+const el = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
+const ft = m => String(Math.floor(m/60)).padStart(2,"0") + ":" + String(Math.round(m%60)).padStart(2,"0");
+
+function fit(){
+  stage = $("#stage");
+  const w = document.documentElement.clientWidth;
+  const s = Math.min(w/1280, 1); // только уменьшаем
+  stage.style.transform = "scale("+s+")";
+  stage.style.marginBottom = (720*s - 720) + "px";
+  $("#wrap").style.height = (720*s) + "px";
+}
+window.addEventListener("resize", () => { fit(); layout(); });
+
+function renderGroups(){
+  const box = $("#groups"); box.innerHTML = "";
+  GROUPS.forEach((g,i) => {
+    const d = el("div","grp"+(i===sel.grp?" on":""));
+    d.innerHTML = `<span>${g.name}</span><span class="n">${g.n}</span>`;
+    d.onclick = () => { sel.grp = i; renderGroups(); };
+    box.appendChild(d);
+  });
+}
+
+function timeMarks(){
+  const h = $("#timeHead"); h.querySelectorAll(".mk").forEach(e=>e.remove());
+  const d = new Date(2026,11,17,16,0);
+  const dx = ["вс","пн","вт","ср","чт","пт","сб"][d.getDay()];
+  h.querySelector(".date").textContent = `${dx}, 17 дек., 16:58`;
+  for (let m = Math.ceil(WIN.from/30)*30; m <= WIN.to; m += 30) {
+    const k = el("div","mk"); k.textContent = ft(m); k.style.left = ((m-WIN.from)*pxMin)+"px";
+    h.appendChild(k);
+  }
+}
+
+function renderGrid(){
+  const rows = $("#rows"), col = $("#chanCol"), inner = $("#progInner");
+  col.innerHTML = ""; inner.innerHTML = "";
+  const H = CH.length * ROW;
+  rows.style.height = H + "px";
+  const gw = rows.clientWidth - 244;
+  pxMin = gw / (WIN.to - WIN.from);              // px в минуте
+  $("#progInner").style.width = gw + "px";
+  timeMarks();
+
+  CH.forEach((c,ci) => {
+    const cr = el("div","crow"+(ci===sel.ch?" on":"")+(c.play?" playing":""));
+    cr.style.top = (ci*ROW)+"px";
+    cr.innerHTML = `<span class="num">${c.num}</span>
+      <span class="lg" style="background:${c.bg||c.color}">${c.logo}</span>
+      <span class="nm">${c.name}</span>
+      <span class="play">▶</span><span class="clock">◔</span>`;
+    cr.onclick = () => { sel.ch = ci; sel.pi = curIdx(c); renderAll(); };
+    col.appendChild(cr);
+
+    const pr = el("div","prow"); pr.style.top = (ci*ROW)+"px"; inner.appendChild(pr);
+    c.progs.forEach((p,pi) => {
+      const s = el("div","slot");
+      const wpx = p.d * pxMin - 4;
+      s.style.left = ((p.s-WIN.from)*pxMin)+"px"; s.style.width = wpx+"px";
+      const past = p.s+p.d <= NOW, now = p.s <= NOW && NOW < p.s+p.d;
+      if (past) s.classList.add("dim");
+      if (now) s.classList.add("now");
+      if (ci===sel.ch && pi===sel.pi) s.classList.add("sel");
+      if (p.d >= 30) s.classList.add("wide");
+      if (p.d < 16) s.classList.add("narrow");
+      s.innerHTML = `<div class="t">${p.t||""}</div><div class="tm">${p.t&&p.d>=16 ? ft(p.s)+"–"+ft(p.s+p.d) : ft(p.s)}</div>`;
+      if (now){ const b=el("div","bar"); b.innerHTML=`<i style="width:${Math.round((NOW-p.s)/p.d*100)}%"></i>`; s.appendChild(b); }
+      s.onclick = () => { sel.ch = ci; sel.pi = pi; renderAll(); };
+      pr.appendChild(s);
+    });
+  });
+  const nl = $("#nowLine"); nl.style.left = ((NOW-WIN.from)*pxMin)+"px"; nl.style.top = "0"; nl.style.height = (CH.length*ROW)+"px";
+  $("#nowBadge").textContent = ft(NOW);
+}
+
+const curIdx = c => Math.max(0, c.progs.findIndex(p => p.s <= NOW && NOW < p.s+p.d));
+const fmt = m => String(Math.floor(m/60))+":"+String(Math.round(m%60)).padStart(2,"0");
+
+function renderPreview(){
+  const c = CH[sel.ch], p = c.progs[sel.pi] || c.progs[0];
+  $("#pvVideo").querySelector(".chlogo").textContent = c.name;
+  $("#pvTitle").textContent = p.t || "Без названия";
+  $("#pvTime").textContent = ft(p.s) + " — " + ft(p.s+p.d);
+  const now = p.s <= NOW && NOW < p.s+p.d;
+  const left = p.s+p.d - NOW;
+  $("#pvLeft").textContent = now ? (left<=0?"завершается":Math.max(1,left)+" мин") : (p.s>NOW ? "через "+Math.max(1,p.s-NOW)+" мин" : "завершена");
+  $("#pvCh").textContent = c.name + " · " + c.num;
+  $("#pvDesc").textContent = p.d0 || "Описание передачи недоступно.";
+  const badge = $("#pvBadge"); badge.style.display = p.s+p.d <= NOW ? "inline-block" : "none"; badge.textContent = "АРХИВ · OK — смотреть";
+}
+
+function renderAll(){ renderGroups(); renderGrid(); renderPreview(); }
+function layout(){ fit(); renderGrid(); }
+
+fit(); renderAll();
+document.addEventListener("keydown", e => {
+  const gridN = CH[sel.ch].progs.length;
+  if (e.key === "ArrowUp"){ sel.ch = (sel.ch-1+CH.length)%CH.length; sel.pi = Math.min(sel.pi, gridN-1); }
+  else if (e.key === "ArrowDown"){ sel.ch = (sel.ch+1)%CH.length; sel.pi = Math.min(sel.pi, CH[sel.ch].progs.length-1); }
+  else if (e.key === "ArrowLeft"){ if (sel.pi>0) sel.pi--; else { sel.grp = (sel.grp-1+GROUPS.length)%GROUPS.length; renderGroups(); return; } }
+  else if (e.key === "ArrowRight"){ if (sel.pi < gridN-1) sel.pi++; else { sel.grp = (sel.grp+1)%GROUPS.length; renderGroups(); return; } }
+  else return;
+  e.preventDefault(); renderAll();
+});
+</script>
+</body></html>

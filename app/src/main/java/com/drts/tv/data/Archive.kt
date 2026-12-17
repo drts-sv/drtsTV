@@ -46,9 +46,9 @@ object Archive {
                 out += src
             }
         } else if (ch.streamUrl.isNotBlank() && pl.kind != "XTREAM") {
-            // catchup="append" по умолчанию: ?utc=start&lutc=now
+            // catchup="append": ?utc=start&lutc=now&duration=минуты (arnica/ilook-панели отдают окно архива)
             val sep = if (ch.streamUrl.contains("?")) "&" else "?"
-            out += ch.streamUrl + sep + "utc=$startSec&lutc=$nowSec"
+            out += ch.streamUrl + sep + "utc=$startSec&lutc=$nowSec&duration=$durMin"
         }
         return out.toList()
     }

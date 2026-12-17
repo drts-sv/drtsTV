@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>drtsTV — темы оформления под бренды ТВ</title>
+<style>
+  :root{ --fg:#F1F3F5; --mut:#9AA0A6; --acc:#3EA6FF; --bd:rgba(255,255,255,.12); --card:#15181C; }
+  *{box-sizing:border-box}
+  body{margin:0;background:#07090C;color:var(--fg);font:14px/1.45 'Segoe UI',system-ui,-apple-system,sans-serif}
+  .wrap{max-width:1040px;margin:0 auto;padding:18px 16px 40px}
+  h1{font-size:20px;margin:0 0 4px;font-weight:600}
+  .sub{color:var(--mut);font-size:12.5px;margin-bottom:14px}
+  h2{font-size:14px;font-weight:600;margin:22px 0 8px;color:#DDE3EA}
+  .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .chip{cursor:pointer;border:1px solid var(--bd);background:#11151A;color:#C9D1D9;padding:6px 12px;border-radius:999px;font-size:12.5px;user-select:none}
+  .chip:hover{border-color:#3A4450}
+  .chip.on{background:var(--acc);color:#06121F;border-color:transparent;font-weight:600}
+  .chip.small{padding:4px 10px;font-size:12px}
+  .swatches{display:flex;gap:6px;margin:8px 0 0}
+  .sw{width:26px;height:26px;border-radius:6px;border:1px solid rgba(255,255,255,.18)}
+  /* ---------- макет телевизора ---------- */
+  .tv{position:relative;width:100%;aspect-ratio:16/9;border-radius:14px;overflow:hidden;
+       background:var(--t-bg);color:var(--t-text);font-family:var(--t-font);
+       box-shadow:0 20px 60px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.06) inset;margin-top:10px}
+  .tv .top{display:flex;align-items:center;gap:16px;padding:14px 20px 10px}
+  .tv .title{font-weight:var(--t-fw);font-size:15px;letter-spacing:.2px}
+  .tv .title b{color:var(--t-accent);font-weight:var(--t-fw)}
+  .tv .clock{margin-left:auto;font-weight:var(--t-fw);font-size:15px;color:var(--t-text)}
+  .tabs{display:flex;gap:var(--t-gap);margin-left:6px}
+  .tab{padding:5px 11px;border-radius:var(--t-pill);background:var(--t-panel);color:var(--t-text2);font-size:12.5px;white-space:nowrap}
+  .tab.on{background:var(--t-accent);color:var(--t-onaccent);font-weight:var(--t-fw)}
+  .tv[data-nav="rail"] .tabs{display:none}
+  .tv .body{display:flex;gap:var(--t-gap);padding:4px 20px 0;height:calc(100% - 96px)}
+  .rail{display:none;flex-direction:column;gap:6px;width:112px;flex:none}
+  .tv[data-nav="rail"] .rail{display:flex}
+  .grp{padding:7px 10px;border-radius:var(--t-radius);background:var(--t-panel);color:var(--t-text2);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .grp.on{color:var(--t-text);background:var(--t-panel2);border-left:3px solid var(--t-accent)}
+  .grid{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--t-gap)}
+  .chrow{display:flex;gap:var(--t-gap);align-items:stretch;height:clamp(38px,9.2%,64px)}
+  .ch{flex:none;width:24%;display:flex;align-items:center;gap:8px;padding:0 10px;border-radius:var(--t-radius);background:var(--t-panel);min-width:0}
+  .ch .num{color:var(--t-text2);font-size:11px;font-variant-numeric:tabular-nums}
+  .ch .nm{font-size:13px;font-weight:var(--t-fw);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ch .logo{width:22px;height:22px;border-radius:6px;background:var(--t-panel2);flex:none;display:grid;place-items:center;font-size:10px;color:var(--t-accent)}
+  .cells{flex:1;display:flex;gap:var(--t-gap);min-width:0}
+  .prog{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;padding:0 10px;border-radius:var(--t-radius);background:var(--t-panel);overflow:hidden}
+  .prog.past{opacity:.45}
+  .prog .pt{font-size:12px;font-weight:var(--t-fw);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .prog .ps{font-size:10.5px;color:var(--t-text2);margin-top:1px}
+  .prog.live{background:var(--t-panel2)}
+  .prog.live .pt::after{content:"  ●";color:var(--t-accent);font-size:9px}
+  .prog.focus{background:var(--t-focus-fill);box-shadow:var(--t-focus-shadow);outline:var(--t-focus-ring);outline-offset:-2px;transform:var(--t-focus-tf);color:var(--t-focus-text);z-index:2}
+  .prog.focus .ps{color:inherit;opacity:.75}
+  .prog.focus .pt::after{color:inherit}
+  .hint{position:absolute;left:20px;right:20px;bottom:12px;display:flex;gap:14px;font-size:11.5px;color:var(--t-text2)}
+  .hint span b{color:var(--t-text);font-weight:var(--t-fw)}
+  /* плеер */
+  .player{position:absolute;inset:0;display:none;background:
+      radial-gradient(1200px 600px at 30% 20%,rgba(90,130,180,.28),transparent 60%),
+      linear-gradient(140deg,#151B2B,#0A0C11 55%,#1A1420);}
+  .tv[data-view="player"] .guide{display:none}
+  .tv[data-view="player"] .player{display:block}
+  .osd{position:absolute;left:0;right:0;bottom:0;padding:16px 22px 18px;
+       background:linear-gradient(to top,rgba(0,0,0,.82),rgba(0,0,0,0));color:#fff;font-family:var(--t-font)}
+  .osd .l1{display:flex;align-items:baseline;gap:10px}
+  .osd .chnum{font-size:13px;color:var(--t-accent);font-weight:var(--t-fw)}
+  .osd .chname{font-size:20px;font-weight:var(--t-fw)}
+  .osd .osdclock{margin-left:auto;font-size:14px;opacity:.85}
+  .osd .progname{font-size:13px;margin-top:3px;color:#E7EAF0}
+  .osd .bar{height:4px;border-radius:9px;background:rgba(255,255,255,.22);margin-top:9px;overflow:hidden}
+  .osd .bar i{display:block;height:100%;width:38%;background:var(--t-accent);border-radius:9px}
+  .osd .meta{font-size:11px;color:rgba(255,255,255,.6);margin-top:5px;display:flex;justify-content:space-between}
+  /* ---------- инфо-блок ---------- */
+  .info{display:grid;grid-template-columns:1.15fr .85fr;gap:12px;margin-top:12px}
+  @media(max-width:760px){.info{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px 14px}
+  .card h3{margin:0 0 6px;font-size:13px;font-weight:600;color:#E6EDF3}
+  .card ul{margin:0;padding-left:16px;color:#B4BDC7;font-size:12.5px}
+  .card li{margin:3px 0}
+  .card li b{color:#E6EDF3;font-weight:600}
+  .kv{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .kv span{background:#1B2027;border:1px solid var(--bd);border-radius:6px;padding:2px 7px;font-size:11.5px;color:#C3CCD6}
+  table{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:6px}
+  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid rgba(255,255,255,.07);vertical-align:top}
+  th{color:#8F98A3;font-weight:500;font-size:11.5px}
+  td b{color:#E6EDF3;font-weight:600}
+  .note{color:#7F8A96;font-size:11.5px;margin-top:10px}
+  .foot{margin-top:18px;color:#5E6873;font-size:11px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>ТВ-приложения разных брендов: что берём в drtsTV</h1>
+  <div class="sub">Сводка по гайдам Samsung Tizen, LG webOS, Android TV / Google TV и по тому, как устроены IPTV-плееры (TiviMate). Ниже — переключаемые макеты гида и плеера.</div>
+
+  <div class="row" id="themes"></div>
+  <div class="swatches" id="sw"></div>
+
+  <div class="tv" id="tv" data-nav="top" data-view="guide">
+    <div class="guide">
+      <div class="top">
+        <div class="title">Гид программ <b id="brandTag">drtsTV</b></div>
+        <div class="tabs">
+          <div class="tab on">Все каналы</div>
+          <div class="tab">Кино</div>
+          <div class="tab">Новости</div>
+          <div class="tab">Спорт</div>
+        </div>
+        <div class="clock">21:40</div>
+      </div>
+      <div class="body">
+        <div class="rail">
+          <div class="grp on">Все каналы</div>
+          <div class="grp">★ Избранное</div>
+          <div class="grp">Кино</div>
+          <div class="grp">Новости</div>
+          <div class="grp">Спорт</div>
+          <div class="grp">Детям</div>
+        </div>
+        <div class="grid" id="grid"></div>
+      </div>
+      <div class="hint">
+        <span><b>OK</b> смотреть</span>
+        <span><b>удерж. OK</b> описание</span>
+        <span><b>↑ ↓</b> канал</span>
+        <span><b>◄</b> гид / плеер</span>
+        <span><b>►</b> список каналов</span>
+      </div>
+    </div>
+    <div class="player">
+      <div class="osd">
+        <div class="l1">
+          <span class="chnum">001</span>
+          <span class="chname">Первый канал</span>
+          <span class="osdclock">21:40</span>
+        </div>
+        <div class="progname">Вечерние новости · 21:30 – 22:10</div>
+        <div class="bar"><i></i></div>
+        <div class="meta"><span>начало 21:30</span><span>осталось 30 мин</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row" style="margin-top:10px">
+    <div class="chip small on" data-view="guide">Экран гида</div>
+    <div class="chip small" data-view="player">Экран плеера (OSD)</div>
+  </div>
+
+  <div class="info">
+    <div class="card" id="brandCard"></div>
+    <div class="card" id="takeCard"></div>
+  </div>
+
+  <h2>Что общего у всех платформ (правила, которые нам нельзя нарушать)</h2>
+  <div class="card">
+    <table>
+      <tr><th>Правило</th><th>Откуда</th><th>Как у нас</th></tr>
+      <tr><td><b>10 ft / 3 м</b> — крупные элементы, читаемость с дивана</td><td>Samsung, LG webOS</td><td>крупные строки гида, минимум мелкого текста</td></tr>
+      <tr><td><b>Только 4 направления + OK + BACK</b>, без курсора и сложных жестов</td><td>Samsung Design Principles</td><td>гид и плеер полностью на D-pad</td></tr>
+      <tr><td><b>Один фокус на экране</b>, заметный и мгновенный (2–3 кадра)</td><td>Android TV focus states, Samsung UX checklist</td><td>обводка + заливка, переход без анимации задержки</td></tr>
+      <tr><td><b>Тёмная тема</b> и приглушённая палитра (не чистый белый фон)</td><td>LG webOS (Limestone dark), Material для ТВ</td><td>фон #0B0D10, панели #15181C, текст #F1F3F5</td></tr>
+      <tr><td><b>Не больше 2 идей на экране</b></td><td>LG webOS Design Principles</td><td>гид: список каналов + сетка; подсказки — одной строкой</td></tr>
+      <tr><td><b>Фокус — основа навигации</b>: он и есть «указатель»</td><td>Smashing «Designing for TV»</td><td>все экраны строятся вокруг <code>FocusRequester</code></td></tr>
+      <tr><td><b>Категории</b>: сверху горизонтально (обычно) или слева вертикально (когда групп много)</td><td>Samsung Apps Screen</td><td>боковая панель групп (как TiviMate) + верхние вкладки в теме Google TV</td></tr>
+    </table>
+  </div>
+
+  <h2>Применение у нас (план на задачу brand-themes)</h2>
+  <div class="card">
+    <ul>
+      <li><b>Токены вместо констант.</b> Сейчас палитра — <code>object C</code> в <code>Design.kt</code>. Делаем <code>data class TvTheme</code> (bg, panel, panel2, text, text2, accent, onAccent, radius, focusStyle, font) и <code>object Themes { base, samsung, lg, google, philips }</code>; <code>C.*</code> заменяем на <code>LocalTheme.current.*</code>. Это ~1 файл + прогон по композаблам.</li>
+      <li><b>В настройках</b> — пункт «Тема оформления» рядом с «Часы на экране», значение в prefs <code>theme_id</code>, переключение влево/вправо, как у часов.</li>
+      <li><b>Тему меняют только токены, а не навигация.</b> Плеер/гид/архив/избранное ведут себя одинаково при любой теме — иначе тесты расползутся.</li>
+      <li><b>Samsung</b> — акцент #0385FF, скругление 16–18 dp, фокус заливкой акцентом (белый текст на синем), подъём карточки на 2 px.</li>
+      <li><b>LG webOS</b> — «белый» фокус-ринг (3 px) и лёгкий светлый фон фокуса, акцент LG red только для «LIVE»/прогресса, пилюли радиусом 999. Больше воздуха: уменьшаем плотность строк гида.</li>
+      <li><b>Google TV / Android TV</b> — Material 3 dark (<code>primary #A8C7FA</code>), скругление 12 dp, фокус: тонкая рамка + scale 1.03–1.04; категории — пилюли сверху.</li>
+      <li><b>Philips / Titan OS</b> — публичной дизайн-системы нет; берём мотив Ambilight: мягкое цветное свечение вокруг фокус-элемента (<code>Modifier.shadow</code> + цветной <code>spotShadowColor</code> в Compose), тёплый белый #F3EFE9.</li>
+      <li><b>Плеер</b>: OSD-плашка остаётся одна на все темы, меняется только цвет прогресса и номер канала.</li>
+      <li><b>Объём работ</b>: ~250 строк правок (Design.kt + SettingsScreen + AppModel + 6–8 мест в GuideScreen/PlayerOverlay), затем сборка и проверка на ТВ пользователем.</li>
+    </ul>
+  </div>
+
+  <div class="note">Палитры брендов — приближённые: Samsung и LG публикуют общие принципы (One UI Sans, тёмная тема Limestone), но точные значения цветов закрыты в гайдах-картинках; значения подобраны по виду системных экранов. Это характерные стили, не официальные брендбуки.</div>
+  <div class="foot">drtsTV · docs/brand-themes.html · демо-страница</div>
+</div>
+
+<script>
+const CH = [
+  {num:"001", name:"Первый", logo:"П", progs:[
+    {t:"Вечерние новости", s:"21:30–22:10", span:1, live:true},
+    {t:"Кинопанорама", s:"22:10–23:40", span:2, live:false}]},
+  {num:"002", name:"Россия 1", logo:"Р", progs:[
+    {t:"Вести недели", s:"21:00–22:15", span:1, live:true},
+    {t:"Док. фильм", s:"22:15–23:30", span:2, live:false}]},
+  {num:"003", name:"НТВ", logo:"Н", progs:[
+    {t:"Своя игра", s:"21:20–22:05", span:1, live:true},
+    {t:"Ты не поверишь", s:"22:05–23:00", span:2, live:false}]},
+  {num:"004", name:"Русский детектив", logo:"Д", progs:[
+    {t:"Улицы разбитых фонарей", s:"20:55–22:45", span:2, live:true},
+    {t:"След", s:"22:45–23:50", span:2, live:false}]},
+  {num:"005", name:"Спорт", logo:"С", progs:[
+    {t:"Матч дня", s:"21:30–22:30", span:1, live:true},
+    {t:"Бокс. Обзор", s:"22:30–23:40", span:2, live:false}]},
+];
+const FOCUS = [3,0]; // какая ячейка в фокусе (ряд, индекс)
+
+const THEMES = {
+  base: {
+    label:"drtsTV (сейчас)", brand:"drtsTV", nav:"top",
+    bg:"#0B0D10", bg2:"#12161B", panel:"#15181C", panel2:"#1E232A", text:"#F1F3F5", text2:"#9AA0A6",
+    accent:"#3EA6FF", onaccent:"#06121F", radius:10, gap:6, pill:999, fw:600, font:"'Segoe UI',system-ui,sans-serif",
+    focusFill:"#1B2B3C", focusRing:"2px solid #3EA6FF", focusShadow:"0 0 0 2px #3EA6FF", focusTf:"none", focusText:"#F1F3F5",
+    card:{title:"drtsTV — текущая база", bullets:[
+      "Тёмный «кабельный» вид, синий акцент, прямоугольные ячейки 10 dp.",
+      "Фокус: синяя обводка 2 px, без свечения.",
+      "Навигация в стиле TiviMate: слева канал, справа сетка, группы — по ◄/удерж. ◄."
+    ], kv:["#0B0D10 фон","#15181C панель","#3EA6FF акцент","radius 10"]},
+    take:{title:"Что берём из этого стиля", bullets:["База для остальных тем: те же компоненты, меняются только токены.","Акцентный цвет — единственный «громкий» элемент на экране."]}
+  },
+  samsung: {
+    label:"Samsung Tizen / One UI", brand:"Samsung", nav:"top",
+    bg:"#000000", bg2:"#0E1013", panel:"#141619", panel2:"#22252A", text:"#FFFFFF", text2:"#A7ABB2",
+    accent:"#0385FF", onaccent:"#FFFFFF", radius:18, gap:10, pill:999, fw:600, font:"'One UI Sans','SamsungOne','Segoe UI',system-ui,sans-serif",
+    focusFill:"#0385FF", focusRing:"none", focusShadow:"0 6px 18px rgba(3,133,255,.40)", focusTf:"translateY(-2px)", focusText:"#FFFFFF",
+    card:{title:"Samsung Tizen (One UI на ТВ)", bullets:[
+      "Чистый чёрный фон, крупные скруглённые плитки (16–20 dp), минимализм.",
+      "Шрифт One UI Sans (4 начертания: 200/300/400/600), интерлиньяж 1.2–1.4.",
+      "Категории — горизонтально сверху; вертикальный список слева — когда категорий много.",
+      "Фокус = заливка акцентом (#0385FF) и лёгкий подъём плитки, без рамок."
+    ], kv:["#000000 фон","#0385FF акцент","One UI Sans","radius 18"]},
+    take:{title:"Что берём для drtsTV", bullets:["Ячейки гида: скругление 16–18 dp и синий фокус-фон — читается с 3 метров лучше обводки.","Строка категорий сверху — как альтернатива боковой панели, если групп мало.","Не берём: горизонтальные ряды карточек (у нас сетка передач, она понятнее)."]}
+  },
+  lg: {
+    label:"LG webOS (Limestone)", brand:"LG webOS", nav:"rail",
+    bg:"#0D0D0F", bg2:"#141416", panel:"#17171A", panel2:"#232327", text:"#F5F6F8", text2:"#9C9CA3",
+    accent:"#A50034", onaccent:"#FFFFFF", radius:14, gap:12, pill:999, fw:500, font:"'LG Smart','Spoqa Han Sans','Segoe UI',system-ui,sans-serif",
+    focusFill:"rgba(255,255,255,.14)", focusRing:"3px solid #F5F6F8", focusShadow:"0 0 0 3px rgba(245,246,248,.9), 0 10px 26px rgba(0,0,0,.5)", focusTf:"none", focusText:"#FFFFFF",
+    card:{title:"LG webOS — тёмная тема Limestone", bullets:[
+      "Тёмная тема по умолчанию (особенности матриц LG), низкая насыщенность фона.",
+      "Фокус — белое кольцо/светлый фон (#F5F6F8), а не цветная заливка; акцент LG red только для акцентов.",
+      "Принципы: «не больше двух идей на экране», 10 ft UI, lean-back, крупные объекты, меньше функций.",
+      "В лаунчере — вертикальный рельс разделов, плитки с большим радиусом."
+    ], kv:["#0D0D0F фон","#F5F6F8 фокус","#A50034 акцент","radius 14"]},
+    take:{title:"Что берём для drtsTV", bullets:["Белое кольцо фокуса — лучший вариант поверх видео: не спорит с цветом кадра.","Убрать лишнее с экрана гида: оставить каналы + сетку, подсказки одной строкой.","LG red не делать основным цветом приложения — только «LIVE» и прогресс."]}
+  },
+  google: {
+    label:"Google TV / Android TV", brand:"Google TV", nav:"top",
+    bg:"#0F1012", bg2:"#17181B", panel:"#1B1C20", panel2:"#2A2C31", text:"#E3E3E3", text2:"#9AA0A6",
+    accent:"#A8C7FA", onaccent:"#0B2447", radius:12, gap:8, pill:999, fw:500, font:"'Roboto','Product Sans','Segoe UI',system-ui,sans-serif",
+    focusFill:"rgba(168,199,250,.20)", focusRing:"2px solid #E3E3E3", focusShadow:"0 0 0 2px #A8C7FA, 0 8px 20px rgba(0,0,0,.55)", focusTf:"scale(1.035)", focusText:"#FFFFFF",
+    card:{title:"Google TV / Android TV (Material для ТВ)", bullets:[
+      "Material 3 dark: surface-тони, primary #A8C7FA, скругление 12 dp.",
+      "Фокус: тонкая светлая рамка + увеличение 1.03–1.04 (у Android TV фокус по умолчанию — масштаб+тень+яркость).",
+      "Категории — пилюли сверху; крупные карточки-баннеры; immersive-списки.",
+      "Рекомендуется тёмная тема «для кинематографичного опыта»."
+    ], kv:["#0F1012 фон","#A8C7FA primary","Roboto","radius 12"]},
+    take:{title:"Что берём для drtsTV", bullets:["Скругление 12 dp и scale 1.03 — безопасный универсальный фокус.","Пилюли-категории сверху пригодятся для избранного/недавних.","Не берём: баннерные ряды и рекомендации — нам не нужен лаунчер."]}
+  },
+  philips: {
+    label:"Philips Titan OS*", brand:"Philips", nav:"rail",
+    bg:"#1A1B1E", bg2:"#202226", panel:"#232529", panel2:"#2E3138", text:"#F3EFE9", text2:"#A9A7A2",
+    accent:"#FFB020", onaccent:"#1A1400", radius:8, gap:10, pill:6, fw:600, font:"'Noto Sans','Segoe UI',system-ui,sans-serif",
+    focusFill:"rgba(255,176,32,.18)", focusRing:"2px solid #FFB020", focusShadow:"0 0 0 2px #FFB020, 0 0 26px 6px rgba(255,176,32,.35)", focusTf:"none", focusText:"#FFFFFF",
+    card:{title:"Philips / Titan OS (*наш вариант)", bullets:[
+      "Titan OS закрыт: публичных дизайн-гайдов нет. Внешне — мягкие тёмные карточки, крупный текст, тёплый белый.",
+      "Мотив Ambilight: вокруг активного элемента — мягкое цветное свечение.",
+      "Скругления небольшие (6–8 dp), плотная сетка как в ТВ-гиде."],
+      kv:["#1A1B1E фон","#FFB020 свечение","radius 8","Noto Sans"]},
+    take:{title:"Что берём для drtsTV", bullets:["Свечение фокуса — для OSD плеера и выбранной строки гида.","Тёплый текст (#F3EFE9) меньше утомляет на длинных сессиях."]}
+  }
+};
+
+let cur = "base";
+const tv = document.getElementById("tv");
+
+function renderGrid(){
+  const g = document.getElementById("grid");
+  g.innerHTML = "";
+  CH.forEach((c, r) => {
+    const row = document.createElement("div"); row.className = "chrow";
+    const ch = document.createElement("div"); ch.className = "ch";
+    ch.innerHTML = `<span class="num">${c.num}</span><span class="logo">${c.logo}</span><span class="nm">${c.name}</span>`;
+    row.appendChild(ch);
+    const cells = document.createElement("div"); cells.className = "cells";
+    c.progs.forEach((pg, idx) => {
+      const p = document.createElement("div");
+      p.className = "prog" + (pg.live ? " live" : "");
+      p.style.flex = pg.span;
+      if (r === FOCUS[0] && idx === FOCUS[1]) p.classList.add("focus");
+      p.innerHTML = `<div class="pt">${pg.t}</div><div class="ps">${pg.s}</div>`;
+      cells.appendChild(p);
+    });
+    row.appendChild(cells);
+    g.appendChild(row);
+  });
+}
+
+function apply(){
+  const t = THEMES[cur];
+  const set = (k,v) => tv.style.setProperty("--t-"+k, v);
+  set("bg", t.bg); set("bg2", t.bg2); set("panel", t.panel); set("panel2", t.panel2);
+  set("text", t.text); set("text2", t.text2); set("accent", t.accent); set("onaccent", t.onaccent);
+  set("radius", t.radius+"px"); set("gap", t.gap+"px"); set("pill", t.pill+"px"); set("fw", t.fw); set("font", t.font);
+  set("focus-fill", t.focusFill); set("focus-ring", t.focusRing); set("focus-shadow", t.focusShadow);
+  set("focus-tf", t.focusTf); set("focus-text", t.focusText);
+  tv.dataset.nav = t.nav;
+  document.getElementById("brandTag").textContent = t.brand;
+  // чипы
+  [...document.querySelectorAll("#themes .chip")].forEach(e => e.classList.toggle("on", e.dataset.id === cur));
+  // палитра
+  document.getElementById("sw").innerHTML = [t.bg, t.panel, t.panel2, t.accent, t.text]
+    .map(c => `<div class="sw" style="background:${c}" title="${c}"></div>`).join("");
+  // карточки
+  const card = (o) => `<h3>${o.title}</h3><ul>${o.bullets.map(b=>`<li>${b}</li>`).join("")}</ul>` +
+    (o.kv ? `<div class="kv">${o.kv.map(k=>`<span>${k}</span>`).join("")}</div>` : "");
+  document.getElementById("brandCard").innerHTML = card(t.card);
+  document.getElementById("takeCard").innerHTML = card(t.take);
+}
+
+// темы
+const themesEl = document.getElementById("themes");
+Object.entries(THEMES).forEach(([id, t]) => {
+  const c = document.createElement("div");
+  c.className = "chip" + (id===cur ? " on" : "");
+  c.dataset.id = id; c.textContent = t.label;
+  c.onclick = () => { cur = id; apply(); renderGrid(); };
+  themesEl.appendChild(c);
+});
+// вид
+document.querySelectorAll("[data-view]").forEach(b => {
+  if (b === tv) return;
+  b.onclick = () => {
+    tv.dataset.view = b.dataset.view;
+    [...document.querySelectorAll(".row [data-view]")].forEach(x => x.classList.toggle("on", x === b));
+  };
+});
+
+renderGrid();
+apply();
+</script>
+</body>
+</html>

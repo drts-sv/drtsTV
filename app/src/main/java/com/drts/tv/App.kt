@@ -65,7 +65,8 @@ fun TvApp() {
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    var screen by remember { mutableStateOf("guide") } // guide | settings
+    var guideOpen by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     var play by remember { mutableStateOf<PlayTarget?>(null) }
 
@@ -75,16 +76,18 @@ fun TvApp() {
         else if (model.booted && model.playlists.isNotEmpty() && model.syncStage == null) adding = false
     }
 
-    // Автозапуск последнего просмотренного канала (если включено в настройках)
+    // Приложение открывается на экране воспроизведения (последний канал, если включён автозапуск, иначе первый).
     var autoTried by remember { mutableStateOf(false) }
-    LaunchedEffect(model.booted, model.channels.size, model.autoStartLast, model.syncStage) {
-        if (!autoTried && model.booted && model.channels.isNotEmpty() && model.autoStartLast &&
-            model.lastChannelId > 0 && play == null && !adding && model.syncStage == null
+    LaunchedEffect(model.booted, model.channels.size, model.autoStartLast, model.syncStage, adding) {
+        if (!autoTried && model.booted && model.channels.isNotEmpty() && play == null &&
+            !adding && model.syncStage == null
         ) {
             autoTried = true
-            val ch = model.lastChannel ?: model.channels.firstOrNull { it.id == model.lastChannelId }
+            val last = model.lastChannel ?: model.channels.firstOrNull { it.id == model.lastChannelId }
+            val ch = (if (model.autoStartLast) (last ?: model.channels.firstOrNull()) else null)
+                ?: model.channels.firstOrNull()
             if (ch != null) {
-                // переключаем группу на группу последнего канала, чтобы список каналов в плеере совпадал
+                // переключаем группу на группу канала, чтобы список каналов в плеере совпадал
                 if (ch.groupId > 0) { if (model.groupId != ch.groupId) model.setGroup(ch.groupId) }
                 else if (model.groupId != null) model.setGroup(null)
                 play = PlayTarget(ch, null, false)
@@ -100,27 +103,41 @@ fun TvApp() {
                     Dots()
                 }
             }
-        } else when {
-            adding -> AddPlaylistScreen(
-                model,
-                onBack = if (model.playlists.isEmpty()) null else ({ adding = false })
-            )
-            screen == "settings" -> SettingsScreen(model, onBack = { screen = "guide" }, onAdd = { adding = true })
-            else -> GuideScreen(
-                model = model,
-                onPlay = { ch, prog, arch -> play = PlayTarget(ch, prog, arch) },
-                onSettings = { screen = "settings" },
-            )
+        } else {
+            // Экран воспроизведения — главный: он всегда внизу, поверх него — окна.
+            val p = play
+            if (p != null) {
+                PlayerOverlay(
+                    model, p,
+                    active = !guideOpen && !settingsOpen && !adding,
+                    onOpenGuide = { guideOpen = true },
+                    onOpenSettings = { settingsOpen = true },
+                    onClose = { play = null },
+                )
+            }
+            if (adding) {
+                AddPlaylistScreen(
+                    model,
+                    onBack = if (model.playlists.isEmpty()) null else ({ adding = false })
+                )
+            } else if (settingsOpen) {
+                SettingsScreen(model, onBack = { settingsOpen = false }, onAdd = { adding = true })
+            } else if (guideOpen) {
+                GuideScreen(
+                    model = model,
+                    onPlay = { ch, prog, arch ->
+                        play = PlayTarget(ch, prog, arch)
+                        guideOpen = false
+                    },
+                    onSettings = { guideOpen = false; settingsOpen = true },
+                    onClose = { guideOpen = false },
+                )
+            }
         }
 
         if (adding && model.syncStage != null) {
             // идёт первичная загрузка — оверлей поверх формы
             SyncOverlay(model.syncStage ?: "")
-        }
-
-        val p = play
-        if (p != null) {
-            PlayerOverlay(model, p, onClose = { play = null })
         }
 
         if (!adding && model.syncStage != null) {
@@ -180,21 +197,19 @@ fun SyncOverlay(stage: String) {
 @Composable
 fun EpgUpdateOverlay(stage: String) {
     Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.30f)),
+        Modifier.fillMaxSize(),
         contentAlignment = Alignment.BottomEnd
     ) {
-        Column(
-            Modifier
-                .padding(24.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(C.Panel.copy(alpha = 0.85f))
-                .border(1.dp, C.Border, RoundedCornerShape(14.dp))
-                .padding(horizontal = 24.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.End
-        ) {
-            Text("$stage…", color = C.Text, fontSize = 15.sp)
-            Dots(dot = 8.dp)
-        }
+        Text(
+            stage,
+            color = C.Text, fontSize = 13.sp,
+            modifier = Modifier
+                .padding(16.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(C.Panel.copy(alpha = 0.80f))
+                .border(1.dp, C.Border, RoundedCornerShape(8.dp))
+                .padding(horizontal = 12.dp, vertical = 5.dp)
+        )
     }
 }
 

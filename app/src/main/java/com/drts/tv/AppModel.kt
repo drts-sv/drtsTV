@@ -7,6 +7,8 @@ import androidx.compose.runtime.setValue
 import com.drts.tv.data.Channel
 import com.drts.tv.data.Db
 import com.drts.tv.data.Group
+import com.drts.tv.data.GroupStats
+import com.drts.tv.data.M3u
 import com.drts.tv.data.Net
 import com.drts.tv.data.Playlist
 import com.drts.tv.data.Program
@@ -33,6 +35,8 @@ val EPG_SOURCES = listOf(
 )
 
 /** Состояние приложения: плейлисты, группы, каналы, синхронизация. */
+private const val HIST_MAX = 5
+
 class AppModel(private val app: Context, private val scope: CoroutineScope) {
     val db = Db(app)
     private val prefs = app.getSharedPreferences("tv", Context.MODE_PRIVATE)
@@ -124,6 +128,54 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         }
     }
 
+    // ---------- история просмотров (переключение каналов ↑↓ в плеере) ----------
+    // Свежие каналы — в начале списка; храним имена, т.к. id меняются после обновления плейлиста.
+    // 5 слотов, перезапись по FIFO; повторно открытый канал удаляется со старого места.
+    private var histNames by mutableStateOf<List<String>>(emptyList())
+    private var histPos = -1
+
+    init {
+        val s = prefs.getString("history", "") ?: ""
+        if (s.isNotBlank()) histNames = s.split("\n").filter { it.isNotBlank() }.distinct().take(HIST_MAX)
+    }
+
+    /** Запомнить канал как только что просмотренный. */
+    fun noteChannel(ch: Channel) {
+        if (histPos in histNames.indices && histNames[histPos] == ch.name) return
+        val names = ArrayList<String>(HIST_MAX)
+        names += ch.name
+        for (i in histNames.indices) {
+            if (histNames[i] != ch.name && names.size < HIST_MAX) names += histNames[i]
+        }
+        histNames = names
+        histPos = 0
+        prefs.edit().putString("history", names.joinToString("\n")).apply()
+    }
+
+    /** История каналов от нового к старому (только существующие в текущем плейлисте). */
+    suspend fun historyList(): List<Channel> {
+        val out = ArrayList<Channel>()
+        for (name in histNames) {
+            val ch = channels.firstOrNull { it.name == name }
+                ?: active?.let { pl -> withContext(Dispatchers.IO) { db.channelByName(pl.id, name) } }
+            if (ch != null) out += ch
+        }
+        return out
+    }
+
+    /** Шаг по истории: delta = +1 — более ранний канал (вверх), -1 — более свежий (вниз). */
+    suspend fun historyStep(delta: Int): Channel? {
+        var i = histPos + delta
+        while (i in histNames.indices) {
+            val name = histNames[i]
+            val ch = channels.firstOrNull { it.name == name }
+                ?: active?.let { pl -> withContext(Dispatchers.IO) { db.channelByName(pl.id, name) } }
+            if (ch != null) { histPos = i; return ch }
+            i += delta
+        }
+        return null
+    }
+
     fun boot() {
         Net.bindVpn(app)
         scope.launch {
@@ -166,6 +218,23 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
                 }
             }
             booted = true
+            // разово проставляем флаги архива из tvg-rec (иначе все каналы «без архива»)
+            if (pl != null && !prefs.getBoolean("catchup_v2", false)) {
+                val migPl = pl
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        val text = Net.getText(migPl.url, 60000)
+                        val parsed = M3u.parse(text)
+                        db.updateCatchup(migPl.id, parsed.channels)
+                        prefs.edit().putBoolean("catchup_v2", true).apply()
+                        val fresh = db.channels(migPl.id)
+                        withContext(Dispatchers.Main) {
+                            if (active?.id == migPl.id) { channels = fresh; lastChannel = db.channelById(lastChannelId) }
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
         }
     }
 
@@ -174,21 +243,43 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         prefs.edit().putLong("last_playlist", pl.id).apply()
         groupId = null
         scope.launch {
-            val (g, ch) = withContext(Dispatchers.IO) { db.groups(pl.id) to db.channels(pl.id) }
+            val (g, ch, st) = withContext(Dispatchers.IO) {
+                Triple(db.groups(pl.id), db.channels(pl.id), db.groupStats(pl.id))
+            }
             groups = g
             channels = ch
+            groupStats = st
         }
     }
 
-    fun setGroup(id: Long?) {
-        groupId = id
-        val pl = active ?: return
-        scope.launch {
-            val ch = withContext(Dispatchers.IO) {
-                if (id == -1L) db.channels(pl.id, null, favoritesOnly = true) else db.channels(pl.id, id)
-            }
-            channels = ch
+    /** Счётчики каналов плейлиста (для меню групп). */
+    var groupStats by mutableStateOf(GroupStats(0, 0, emptyMap())); private set
+
+    /** Каналы выбранной группы без смены текущей группы (для меню каналов). */
+    suspend fun groupChannels(id: Long?): List<Channel> {
+        val pl = active ?: return emptyList()
+        return withContext(Dispatchers.IO) {
+            if (id == -1L) db.channels(pl.id, null, favoritesOnly = true) else db.channels(pl.id, id)
         }
+    }
+
+    /** Текущие передачи для списка каналов. */
+    suspend fun currentPrograms(ids: List<Long>, now: Long): Map<Long, Program> =
+        withContext(Dispatchers.IO) { db.currentPrograms(ids, now) }
+
+    fun setGroup(id: Long?) {
+        scope.launch { setGroupChannels(id) }
+    }
+
+    /** Сменить группу и вернуть её каналы (когда нужно дождаться нового списка). */
+    suspend fun setGroupChannels(id: Long?): List<Channel> {
+        groupId = id
+        val pl = active ?: return emptyList()
+        val ch = withContext(Dispatchers.IO) {
+            if (id == -1L) db.channels(pl.id, null, favoritesOnly = true) else db.channels(pl.id, id)
+        }
+        channels = ch
+        return ch
     }
 
     /** Полный цикл: скачать плейлист, сохранить, загрузить EPG. */
@@ -226,7 +317,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         val pl = active ?: return
         scope.launch {
             epgUpdating = true
-            epgStage = "Телепрограмма обновляется"
+            epgStage = "Телепрограмма: загрузка…"
             try {
                 val n = withContext(Dispatchers.IO) {
                     Sync.syncEpg(app, pl.copy(epgUrl = epgUrlFor(pl))) { st -> scope.launch(Dispatchers.Main) { epgStage = st } }

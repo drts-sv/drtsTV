@@ -99,19 +99,50 @@ object Epg {
         return HashMap<String, List<Long>>(byEpg) to icons
     }
 
+    /** Поток с подсчётом прочитанных байтов: отдаёт процент готовности (0..100). */
+    private class PercentStream(
+        private val inner: java.io.InputStream,
+        private val total: Long,
+        private val onPercent: (Int) -> Unit,
+    ) : java.io.InputStream() {
+        private var count = 0L
+        private var last = -1
+        private fun tick() {
+            if (total <= 0) return
+            val p = ((count * 100) / total).toInt().coerceIn(0, 100)
+            if (p != last) { last = p; onPercent(p) }
+        }
+        override fun read(): Int {
+            val b = inner.read()
+            if (b >= 0) { count += 1; tick() }
+            return b
+        }
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = inner.read(b, off, len)
+            if (n > 0) { count += n; tick() }
+            return n
+        }
+        override fun available(): Int = inner.available()
+        override fun close() = inner.close()
+    }
+
     /**
      * Читает XMLTV из потока и пишет программы в базу батчами.
      * @param channelKeys (channelId, tvgId, name) — каналы плейлиста.
+     * @param totalBytes размер файла (для процента готовности), 0 — не считать.
      */
     fun loadInto(
         ins: java.io.InputStream,
         channelKeys: List<Triple<Long, String, String>>,
         db: Db,
         onProgress: (Int) -> Unit = {},
+        totalBytes: Long = 0,
+        onPercent: (Int) -> Unit = {},
     ): Result {
+        val src: java.io.InputStream = if (totalBytes > 0) PercentStream(ins, totalBytes, onPercent) else ins
         val parser = Xml.newPullParser()
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-        parser.setInput(ins, null)
+        parser.setInput(src, null)
 
         val now = System.currentTimeMillis()
         val from = now - 1L * 24 * 3600 * 1000

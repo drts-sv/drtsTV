@@ -73,7 +73,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
             add("Обновить плейлист")
             add("Добавить плейлист…")
             add("Удалить плейлист")
-            add("Вернуться к телегиду")
+            add("Закрыть настройки (к плееру)")
             add("Период обновления программы:  " + if (model.epgPeriodHours == 0) "вручную" else "каждые ${model.epgPeriodHours} ч")
             add("Обновить телепрограмму сейчас")
             add("Часы на экране воспроизведения:  " + CLOCK_MODES.getOrElse(model.clockMode) { CLOCK_MODES[1] })

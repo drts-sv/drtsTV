@@ -4,6 +4,7 @@ import android.view.KeyEvent
 import android.view.ViewGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.border
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +31,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -65,8 +68,11 @@ import com.drts.tv.data.Archive
 import com.drts.tv.data.Channel
 import com.drts.tv.data.Net
 import com.drts.tv.data.Program
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class PlayTarget(
     val channel: Channel,
@@ -86,7 +92,14 @@ private fun candidates(model: AppModel, ch: Channel, prog: Program?): List<Strin
 }
 
 @Composable
-fun PlayerOverlay(model: AppModel, initial: PlayTarget, onClose: () -> Unit) {
+fun PlayerOverlay(
+    model: AppModel,
+    initial: PlayTarget,
+    active: Boolean = true,
+    onOpenGuide: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onClose: () -> Unit = {},
+) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val focus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
@@ -97,34 +110,145 @@ fun PlayerOverlay(model: AppModel, initial: PlayTarget, onClose: () -> Unit) {
     var urls by remember { mutableStateOf<List<String>>(emptyList()) }
     var urlIdx by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
+    var buffering by remember { mutableStateOf(true) }
+    var archPos by remember { mutableLongStateOf(0L) }
+    var archWin by remember { mutableLongStateOf(0L) }
+    var archWinEnd by remember { mutableLongStateOf(0L) }
+    var archOpenAt by remember { mutableLongStateOf(0L) }
+    var archPosAt by remember { mutableLongStateOf(0L) }
+    var archRefAt by remember { mutableLongStateOf(0L) }
+    var archDur by remember { mutableLongStateOf(0L) }
+    var curProg by remember { mutableStateOf<Program?>(initial.program) }
+    var seekJob by remember { mutableStateOf<Job?>(null) }
+    var archJob by remember { mutableStateOf<Job?>(null) }
+    var osdTick by remember { mutableIntStateOf(0) }
+    var seekOpen by remember { mutableStateOf(false) }
+    var playingNow by remember { mutableStateOf(true) }
     var osd by remember { mutableStateOf(true) }
     var listOpen by remember { mutableStateOf(false) }
     var listSel by remember { mutableIntStateOf(0) }
+    var listGroupOpen by remember { mutableStateOf(false) }
+    var listGroupId by remember { mutableStateOf<Long?>(null) }
+    var groupSel by remember { mutableIntStateOf(0) }
+    var listChannels by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    var listProgs by remember { mutableStateOf<Map<Long, Program>>(emptyMap()) }
+    var listLoading by remember { mutableStateOf(false) }
     var digits by remember { mutableStateOf("") }
     var detailProg by remember { mutableStateOf<Program?>(null) }
+    var helpOpen by remember { mutableStateOf(false) }
+    var helpSel by remember { mutableIntStateOf(1) }
+    var lastOkUp by remember { mutableStateOf(0L) }
+    var okJob by remember { mutableStateOf<Job?>(null) }
+    var histOpen by remember { mutableStateOf(false) }
+    var histItems by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    var histSel by remember { mutableIntStateOf(0) }
+    var histJob by remember { mutableStateOf<Job?>(null) }
+    var detailFresh by remember { mutableStateOf(false) }
     val detailScroll = rememberScrollState()
     val detailStep = with(LocalDensity.current) { 140.dp.toPx() }
     LaunchedEffect(detailProg) { if (detailProg != null) detailScroll.scrollTo(0) }
     var centerAt by remember { mutableStateOf(0L) }
-    var centerFired by remember { mutableStateOf(false) }
+    var centerLongFired by remember { mutableStateOf(false) }
+    var holdJob by remember { mutableStateOf<Job?>(null) }
     val listState = rememberLazyListState()
+    val groupState = rememberLazyListState()
+
+    // пункты меню групп: null — все каналы, -1 — избранное, далее группы плейлиста
+    val groupEntries: List<Triple<Long?, String, Int>> =
+        listOf(
+            Triple<Long?, String, Int>(null, "Все каналы", model.groupStats.total),
+            Triple<Long?, String, Int>(-1L, "Избранное", model.groupStats.favorites),
+        ) + model.groups.map { g ->
+            Triple<Long?, String, Int>(g.id, g.name, model.groupStats.perGroup[g.id] ?: 0)
+        }
 
     val player = remember { model.ensurePlayer() }
 
-    fun load(ch: Channel, prog: Program?) {
+    /** Окно архива в m3u8: время первого и последнего сегмента (abs ms), …/<epoch>.ts */
+    suspend fun fetchWindow(url: String): Pair<Long, Long>? = withContext(Dispatchers.IO) {
+        try {
+            val t = Net.getText(url, 8000)
+            val ts = Regex("/(\\d{13})\\.ts").findAll(t).mapNotNull { it.groupValues[1].toLongOrNull() }.toList()
+            if (ts.isEmpty()) null else ts.min() to (ts.max() + 10_000L)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Ссылки на архив с позиции absFrom (для текущей передачи конец обрезается по «сейчас»). */
+    fun archiveCands(p: Program, absFrom: Long): List<String> {
+        val pl = model.active ?: return emptyList()
+        val end = p.end.coerceAtMost(System.currentTimeMillis() - 1000L)
+        if (absFrom >= end - 1000L) return emptyList()
+        return Archive.urls(pl, channel, p.copy(start = absFrom, end = end))
+    }
+
+    /** Открыть архивное окно ровно на нужном времени: окно архива всегда кончается на ~60 с позже utc,
+     *  поэтому подгоняем utc, чтобы правый край окна (автостарт плеера) пришёлся на цель. */
+    fun openArchiveWindow(p: Program, cands: List<String>, targetOff: Long) {
+        archJob?.cancel()
+        archJob = scope.launch {
+            val abs = p.start + targetOff
+            var u = cands[0]
+            var w = fetchWindow(u)
+            var tries = 0
+            while (w != null && kotlin.math.abs(w.second - abs) > 4000L && tries < 3) {
+                val c2 = archiveCands(p, abs + (abs - w.second))
+                if (c2.isEmpty()) break
+                u = c2[0]
+                w = fetchWindow(u) ?: break
+                tries++
+            }
+            if (archiveProg == null || archiveProg != p) return@launch
+            archWin = w?.first ?: abs
+            archWinEnd = w?.second ?: (abs + 60_000L)
+            archOpenAt = System.currentTimeMillis()
+            archPosAt = targetOff
+            archRefAt = archOpenAt
+            android.util.Log.d("drtsTV", "archiveWindow win=$archWin end=$archWinEnd target=$abs diff=${(w?.second ?: 0L) - abs} tries=$tries url=${u.take(160)}")
+            archPos = targetOff
+            urls = cands
+            urlIdx = 0
+            error = null
+            buffering = true
+            player.setMediaItem(MediaItem.fromUri(u))
+            player.prepare()
+            player.playWhenReady = true
+        }
+    }
+
+    fun load(ch: Channel, prog: Program?, note: Boolean = true) {
+        archJob?.cancel()
+        seekJob?.cancel()
         channel = ch
         archiveProg = prog
-        val cands = candidates(model, ch, prog)
+        seekOpen = false
+        archWin = 0L
+        archWinEnd = 0L
+        archOpenAt = 0L
+        archPos = 0L
+        archDur = prog?.let { (it.end - it.start).coerceAtLeast(1L) } ?: 0L
+        if (note) model.noteChannel(ch)
+        val pl = model.active
+        val archUrls = if (prog != null && pl != null) Archive.urls(pl, ch, prog) else emptyList()
+        val cands = if (archUrls.isNotEmpty()) archUrls else candidates(model, ch, prog)
         urls = cands
         urlIdx = 0
         error = null
+        buffering = true
         if (cands.isEmpty()) {
+            buffering = false
             error = "Нет ссылки на поток"
             return
         }
-        player.setMediaItem(MediaItem.fromUri(cands[0]))
-        player.prepare()
-        player.playWhenReady = true
+        android.util.Log.d("drtsTV", "load ${ch.name} prog=${prog?.title} arch=${archUrls.isNotEmpty()} url=${cands[0].take(140)}")
+        if (archUrls.isNotEmpty() && prog != null) {
+            openArchiveWindow(prog, archUrls, 0L)
+        } else {
+            player.setMediaItem(MediaItem.fromUri(cands[0]))
+            player.prepare()
+            player.playWhenReady = true
+        }
         osd = true
     }
 
@@ -137,17 +261,124 @@ fun PlayerOverlay(model: AppModel, initial: PlayTarget, onClose: () -> Unit) {
         if (ch.id != channel.id) load(ch, null)
     }
 
+    /** ↑↓ — карточки истории каналов (от нового к старому), затем переключение на выбранный. */
+    fun historyBrowse(delta: Int) {
+        scope.launch {
+            if (!histOpen) {
+                // первое нажатие только открывает меню истории на текущем канале
+                val items = model.historyList()
+                if (items.isEmpty()) { switchBy(delta); return@launch }
+                histItems = items
+                histSel = items.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
+                histOpen = true
+                histJob?.cancel()
+                histJob = scope.launch {
+                    delay(2500)
+                    histOpen = false
+                }
+                return@launch
+            }
+            histSel = ((histSel + delta) % histItems.size + histItems.size) % histItems.size
+            histJob?.cancel()
+            histJob = scope.launch {
+                delay(950)
+                val ch = histItems.getOrNull(histSel)
+                histOpen = false
+                if (ch != null && ch.id != channel.id) load(ch, null)
+            }
+        }
+    }
+
+    /** Перемотка: в архиве — по позиции передачи, в эфире — вход в отложенный просмотр (архив с ~70 с назад). */
+    fun seekBy(deltaMs: Long) {
+        val nowMs = System.currentTimeMillis()
+        // эфир: включаем «архив текущей передачи» (провайдер отдаёт архив не ближе ~60 с к эфиру)
+        var p = archiveProg
+        if (p == null) {
+            val cp = curProg ?: return
+            if (deltaMs > 0) return
+            p = cp
+            archiveProg = cp
+            archDur = (cp.end - cp.start).coerceAtLeast(1L)
+            archWin = 0L; archWinEnd = 0L; archOpenAt = 0L
+            val liveOff = (nowMs - cp.start).coerceAtLeast(0L)
+            if (liveOff < 75_000L) return // передача только началась — архив ещё не отдаётся
+            val targetLive = (liveOff - 70_000L).coerceAtLeast(0L)
+            val tgt = cp.start + targetLive
+            seekOpen = true; osd = true; osdTick += 1
+            archPos = targetLive; archPosAt = targetLive; archRefAt = nowMs
+            val cands = archiveCands(cp, tgt)
+            android.util.Log.d("drtsTV", "timeshift enter targetLive=$targetLive cands=${cands.size}")
+            if (cands.isNotEmpty()) openArchiveWindow(cp, cands, targetLive)
+            return
+        }
+        val total = (p.end - p.start).coerceAtLeast(1000L)
+        // у текущей передачи провайдер отдаёт архив не ближе ~70 с к эфиру; у прошедшей — до конца
+        val maxOff = if (p.end > nowMs) ((nowMs - 70_000L - p.start)).coerceAtLeast(0L)
+        else ((p.end - p.start) - 1000L).coerceAtLeast(0L)
+        val cur = (archPosAt + (nowMs - archRefAt)).coerceIn(0L, maxOff)
+        // вперёд до live: у текущей передачи за пределом — возвращаемся на live-поток
+        if (p.end > nowMs && cur + deltaMs >= maxOff) {
+            seekOpen = false
+            load(channel, null)
+            return
+        }
+        val target = (cur + deltaMs).coerceIn(0L, maxOff.coerceAtMost((total - 1000L).coerceAtLeast(0L)))
+        val absTarget = p.start + target
+        seekJob?.cancel()
+        archPos = target
+        archPosAt = target
+        archRefAt = nowMs
+        seekOpen = true
+        osd = true
+        osdTick += 1
+        // каждый сдвиг — новое окно архива с нужного времени (плейлист провайдера «живой»,
+        // его MEDIA-SEQUENCE не растёт, поэтому seekTo внутри окна не надёжен)
+        val cands = archiveCands(p, absTarget)
+        android.util.Log.d("drtsTV", "seekBy d=$deltaMs cur=$cur target=$target reload=${cands.isNotEmpty()}")
+        if (cands.isNotEmpty()) openArchiveWindow(p, cands, target)
+        else {
+            archPosAt = cur; archRefAt = nowMs; archPos = cur
+        }
+    }
+
+    /** Пауза/продолжить (кнопка в плашке перемотки, OK). */
+    fun togglePause() {
+        player.playWhenReady = !player.playWhenReady
+        osdTick += 1
+    }
+
+    // позиция архива для полосы перемотки — по стенным часам (плейлист архива «живой», скользит 1:1)
+    LaunchedEffect(archiveProg, channel.id) {
+        val p = archiveProg
+        if (p != null) {
+            while (true) {
+                archDur = (p.end - p.start).coerceAtLeast(1L)
+                archPos = (archPosAt + (System.currentTimeMillis() - archRefAt)).coerceIn(0L, (archDur - 1000L).coerceAtLeast(0L))
+                delay(400)
+            }
+        }
+    }
+
     DisposableEffect(player) {
         val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                buffering = state == Player.STATE_BUFFERING
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playingNow = isPlaying
+            }
             override fun onPlayerError(e: PlaybackException) {
                 // пробуем следующий вариант ссылки (для архива их несколько)
                 if (urlIdx + 1 < urls.size) {
                     urlIdx += 1
                     error = null
+                    buffering = true
                     player.setMediaItem(MediaItem.fromUri(urls[urlIdx]))
                     player.prepare()
                     player.playWhenReady = true
                 } else {
+                    buffering = false
                     error = e.errorCodeName + ": " + (e.message ?: "ошибка потока")
                 }
             }
@@ -159,19 +390,26 @@ fun PlayerOverlay(model: AppModel, initial: PlayTarget, onClose: () -> Unit) {
         }
     }
 
-    LaunchedEffect(initial.channel.id) {
-        load(initial.channel, archiveProg)
-        focus.requestFocus()
+    LaunchedEffect(initial.channel.id, initial.program?.start, initial.archive) {
+        // выбор в гиде: тот же канал, но другая передача/архив — тоже перезагружаем
+        if (initial.archive && initial.program != null) load(initial.channel, initial.program)
+        else load(initial.channel, null)
     }
+    // Фокус возвращается к плееру, когда закрываются окна поверх него.
+    LaunchedEffect(active) { if (active) focus.requestFocus() }
 
-    // Короткий BACK: список → OSD → выход в гид. Долгий BACK завершает приложение.
+    // Короткий BACK: закрываем окна поверх плеера (описание → список → OSD), сам плеер остаётся.
     DisposableEffect(Unit) {
         val token = BackHub.push {
             when {
+                helpOpen -> helpOpen = false
+                histOpen -> { histOpen = false; histJob?.cancel() }
                 detailProg != null -> detailProg = null
-                listOpen -> listOpen = false
+                listOpen -> if (listGroupOpen) listGroupOpen = false else listOpen = false
+                seekOpen -> { seekOpen = false; osd = false }
                 osd -> osd = false
-                else -> onClose()
+                archiveProg != null -> load(channel, null)
+                else -> {}
             }
         }
         onDispose { BackHub.remove(token) }
@@ -181,7 +419,6 @@ fun PlayerOverlay(model: AppModel, initial: PlayTarget, onClose: () -> Unit) {
     val now by produceState(System.currentTimeMillis()) {
         while (true) { delay(20_000); value = System.currentTimeMillis() }
     }
-    var curProg by remember { mutableStateOf<Program?>(initial.program) }
     var nextProg by remember { mutableStateOf<Program?>(null) }
     LaunchedEffect(channel.id, archiveProg?.start, now) {
         if (archiveProg != null) {
@@ -194,26 +431,35 @@ fun PlayerOverlay(model: AppModel, initial: PlayTarget, onClose: () -> Unit) {
     }
 
     // автоскрытие OSD
-    LaunchedEffect(osd, channel.id, listOpen) {
-        if (osd && !listOpen) {
+    LaunchedEffect(osd, channel.id, listOpen, osdTick, seekOpen) {
+        if (osd && !listOpen && !seekOpen) {
             delay(5000)
             osd = false
         }
     }
 
-    // быстрый список каналов: превью при переключении
-    LaunchedEffect(listOpen, listSel) {
-        if (listOpen) {
-            delay(280)
-            model.channels.getOrNull(listSel)?.let { ch ->
-                if (ch.id != channel.id) load(ch, null)
-            }
-        }
-    }
+    // быстрый список каналов: при открытии — группа играющего канала + её каналы и передачи
     LaunchedEffect(listOpen) {
         if (listOpen) {
-            val i = model.channels.indexOfFirst { it.id == channel.id }
-            if (i >= 0) { listSel = i; listState.scrollToItem(i.coerceAtLeast(0)) } else listSel = 0
+            listGroupOpen = false
+            listLoading = true
+            listChannels = emptyList()
+            // группа определяется по каналу, который смотрит пользователь
+            listGroupId = if (channel.favorite && model.groupId == -1L) -1L else channel.groupId
+            val chs = model.groupChannels(listGroupId)
+            val progs = model.currentPrograms(chs.map { it.id }, System.currentTimeMillis())
+            listChannels = chs
+            listProgs = progs
+            val i = chs.indexOfFirst { it.id == channel.id }
+            listSel = if (i >= 0) i else 0
+            listState.scrollToItem(listSel.coerceAtLeast(0))
+            listLoading = false
+        }
+    }
+    LaunchedEffect(listGroupOpen, groupSel) {
+        if (listGroupOpen) {
+            val i = (groupSel - 3).coerceAtLeast(0)
+            if (groupState.firstVisibleItemIndex != i) groupState.animateScrollToItem(i)
         }
     }
     LaunchedEffect(listSel, listOpen) {
@@ -244,6 +490,35 @@ fun PlayerOverlay(model: AppModel, initial: PlayTarget, onClose: () -> Unit) {
             .onPreviewKeyEvent { ev ->
                 val code = ev.nativeKeyEvent.keyCode
                 val isOk = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_BUTTON_A
+                // плашка перемотки — модальный режим: перемотка / пауза, выход только BACK
+                if (seekOpen) {
+                    if (ev.type == KeyEventType.KeyDown) {
+                        when (code) {
+                            KeyEvent.KEYCODE_BACK -> return@onPreviewKeyEvent false
+                            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND,
+                            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> seekBy(-10_000L)
+                            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                            KeyEvent.KEYCODE_MEDIA_NEXT -> seekBy(10_000L)
+                            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                            KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                            KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> togglePause()
+                            else -> {}
+                        }
+                    }
+                    return@onPreviewKeyEvent true
+                }
+                // открыта подсказка по кнопкам — ←→ переключают пункты, OK активирует, остальное игнорируем
+                if (helpOpen) {
+                    if (ev.type == KeyEventType.KeyDown) {
+                        when (code) {
+                            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> helpSel = 1 - helpSel
+                            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
+                                if (helpSel == 0) { helpOpen = false; onOpenSettings() } else helpOpen = false
+                            }
+                        }
+                    }
+                    return@onPreviewKeyEvent true
+                }
                 // открыта карточка описания — ↑↓ прокручивают, OK закрывает (по отпусканию)
                 if (detailProg != null) {
                     if (ev.type == KeyEventType.KeyDown) {
@@ -251,31 +526,147 @@ fun PlayerOverlay(model: AppModel, initial: PlayTarget, onClose: () -> Unit) {
                             KeyEvent.KEYCODE_DPAD_DOWN -> scope.launch { detailScroll.animateScrollBy(detailStep) }
                             KeyEvent.KEYCODE_DPAD_UP -> scope.launch { detailScroll.animateScrollBy(-detailStep) }
                         }
-                    } else if (isOk) detailProg = null
+                    } else if (isOk) {
+                        // карточка открыта удержанием — это отпускание той же кнопки, не закрываем
+                        if (detailFresh) detailFresh = false else detailProg = null
+                    }
                     return@onPreviewKeyEvent true
                 }
-                // длинное OK — описание передачи, короткое — показать/скрыть OSD
+                // длинное OK — описание передачи (карточка появляется во время удержания),
+                // короткое — показать/скрыть OSD
                 if (isOk && !listOpen) {
+                    val rc = ev.nativeKeyEvent.repeatCount
                     if (ev.type == KeyEventType.KeyDown) {
-                        // время начала удержания — только по первому KeyDown, автоповторы его не сдвигают
-                        if (ev.nativeKeyEvent.repeatCount == 0) centerAt = ev.nativeKeyEvent.eventTime
+                        if (rc == 0) {
+                            // не полагаемся на автоповторы пульта: таймер от первого нажатия
+                            centerLongFired = false
+                            holdJob?.cancel()
+                            holdJob = scope.launch {
+                                delay(550)
+                                if (!centerLongFired) {
+                                    centerLongFired = true
+                                    curProg?.let { detailProg = it; detailFresh = true }
+                                }
+                            }
+                        }
                         return@onPreviewKeyEvent true
                     } else {
-                        val held = centerAt != 0L && ev.nativeKeyEvent.eventTime - centerAt >= 550
-                        centerAt = 0L
-                        if (held) curProg?.let { detailProg = it } else osd = !osd
+                        holdJob?.cancel(); holdJob = null
+                        val held = centerLongFired
+                        centerLongFired = false
+                        if (!held) {
+                            val t = ev.nativeKeyEvent.eventTime
+                            if (lastOkUp != 0L && t - lastOkUp in 0..450) {
+                                // двойное OK — подсказка по кнопкам пульта с пунктом «Параметры»;
+                                // одиночное нажатие ещё не успело показать OSD
+                                lastOkUp = 0L
+                                okJob?.cancel(); okJob = null
+                                helpSel = 1
+                                helpOpen = true
+                            } else {
+                                lastOkUp = t
+                                okJob?.cancel()
+                                okJob = scope.launch {
+                                    delay(430)
+                                    lastOkUp = 0L
+                                    osd = !osd
+                                }
+                            }
+                        }
                         return@onPreviewKeyEvent true
                     }
                 }
-                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-
-                // ---------- быстрый список ----------
+                // ---------- быстрый список: каналы / группы ----------
                 if (listOpen) {
+                    // OK: короткое — выбрать канал (или группу), длинное — описание передачи
+                    if (isOk) {
+                        val rc = ev.nativeKeyEvent.repeatCount
+                        if (ev.type == KeyEventType.KeyDown) {
+                            if (rc == 0) {
+                                centerLongFired = false
+                                holdJob?.cancel()
+                                holdJob = scope.launch {
+                                    delay(550)
+                                    if (!centerLongFired) {
+                                        centerLongFired = true
+                                        val ch = listChannels.getOrNull(listSel)
+                                        (ch?.let { listProgs[it.id] } ?: curProg)?.let {
+                                            detailProg = it; detailFresh = true
+                                        }
+                                    }
+                                }
+                            }
+                            return@onPreviewKeyEvent true
+                        } else {
+                            holdJob?.cancel(); holdJob = null
+                            val held = centerLongFired
+                            centerLongFired = false
+                            if (!held && !listLoading) {
+                                if (listGroupOpen) {
+                                    val gid = groupEntries.getOrNull(groupSel)?.first
+                                    scope.launch {
+                                        listGroupOpen = false
+                                        listLoading = true
+                                        listChannels = emptyList()
+                                        listProgs = emptyMap()
+                                        listGroupId = gid
+                                        val chs = model.groupChannels(gid)
+                                        val progs = model.currentPrograms(chs.map { it.id }, System.currentTimeMillis())
+                                        listChannels = chs
+                                        listProgs = progs
+                                        listSel = 0
+                                        listState.scrollToItem(0)
+                                        listLoading = false
+                                    }
+                                } else {
+                                    listOpen = false
+                                    model.setGroup(listGroupId)
+                                    listChannels.getOrNull(listSel)?.let { ch ->
+                                        if (ch.id != channel.id) load(ch, null) else model.noteChannel(channel)
+                                    }
+                                }
+                            }
+                            return@onPreviewKeyEvent true
+                        }
+                    }
+                    if (listLoading) return@onPreviewKeyEvent true
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    if (listGroupOpen) {
+                        val n = groupEntries.size.coerceAtLeast(1)
+                        return@onPreviewKeyEvent when (code) {
+                            KeyEvent.KEYCODE_DPAD_UP -> { groupSel = (groupSel - 1 + n) % n; true }
+                            KeyEvent.KEYCODE_DPAD_DOWN -> { groupSel = (groupSel + 1) % n; true }
+                            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> { listGroupOpen = false; true }
+                            else -> true
+                        }
+                    }
                     return@onPreviewKeyEvent when (code) {
                         KeyEvent.KEYCODE_DPAD_UP -> { listSel = (listSel - 1).coerceAtLeast(0); true }
-                        KeyEvent.KEYCODE_DPAD_DOWN -> { listSel = (listSel + 1).coerceAtMost(model.channels.lastIndex); true }
-                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> { listOpen = false; true }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            listSel = (listSel + 1).coerceAtMost((listChannels.size - 1).coerceAtLeast(0)); true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            groupSel = groupEntries.indexOfFirst { it.first == listGroupId }.coerceAtLeast(0)
+                            listGroupOpen = true
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> true
                         else -> false
+                    }
+                }
+
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+
+                // UP при открытой плашке информации — показать плашку перемотки (держится до BACK)
+                if (code == KeyEvent.KEYCODE_DPAD_UP && osd) {
+                    seekOpen = true
+                    return@onPreviewKeyEvent true
+                }
+
+                // архив: ☰/GUIDE — гид; выход на эфир — BACK (перемотка — только на плашке ▲)
+                if (archiveProg != null) {
+                    when (code) {
+                        KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_GUIDE -> { onOpenGuide(); return@onPreviewKeyEvent true }
                     }
                 }
 
@@ -289,12 +680,12 @@ fun PlayerOverlay(model: AppModel, initial: PlayTarget, onClose: () -> Unit) {
                 }
 
                 when (code) {
-                    KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> { switchBy(1); return@onPreviewKeyEvent true }
-                    KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> { switchBy(-1); return@onPreviewKeyEvent true }
-                    KeyEvent.KEYCODE_DPAD_UP -> { switchBy(-1); return@onPreviewKeyEvent true }
-                    KeyEvent.KEYCODE_DPAD_DOWN -> { switchBy(1); return@onPreviewKeyEvent true }
+                    KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> { historyBrowse(-1); return@onPreviewKeyEvent true }
+                    KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> { historyBrowse(1); return@onPreviewKeyEvent true }
+                    KeyEvent.KEYCODE_DPAD_UP -> { historyBrowse(-1); return@onPreviewKeyEvent true }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> { historyBrowse(1); return@onPreviewKeyEvent true }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> { listOpen = true; return@onPreviewKeyEvent true }
-                    KeyEvent.KEYCODE_DPAD_LEFT -> { onClose(); return@onPreviewKeyEvent true }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> { onOpenGuide(); return@onPreviewKeyEvent true }
                     KeyEvent.KEYCODE_INFO -> { osd = true; return@onPreviewKeyEvent true }
                 }
                 false
@@ -320,8 +711,25 @@ fun PlayerOverlay(model: AppModel, initial: PlayTarget, onClose: () -> Unit) {
             modifier = Modifier.fillMaxSize()
         )
 
+        // любое меню/окно/уход в гид — все плашки информации скрыты
+        val menusOpen = !active || listOpen || helpOpen || histOpen || detailProg != null
+
+        // ---------- ожидание потока (загрузка/буферизация) ----------
+        if (buffering && !menusOpen && error == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        channel.num.toString().padStart(3, '0') + "  " + channel.name,
+                        color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    Dots()
+                }
+            }
+        }
+
         // ---------- отключаемые часы в правом верхнем углу ----------
-        if (model.clockMode != 0) {
+        if (model.clockMode != 0 && !menusOpen) {
             Box(Modifier.fillMaxSize().padding(top = 14.dp, end = 18.dp), contentAlignment = Alignment.TopEnd) {
                 val t = fmtTime(now)
                 when (model.clockMode) {
@@ -334,10 +742,10 @@ fun PlayerOverlay(model: AppModel, initial: PlayTarget, onClose: () -> Unit) {
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                     3 -> Box {
-                        // белые часы с тёмной обводкой, без фона
-                        val base = TextStyle(color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                        Text(t, style = base.copy(drawStyle = Stroke(width = 6f, join = StrokeJoin.Round)), color = Color.Black)
-                        Text(t, style = base, color = Color.White)
+                        // белые часы с тонкой тёмной обводкой, слегка полупрозрачные, без фона
+                        val base = TextStyle(color = Color.White.copy(alpha = 0.86f), fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                        Text(t, style = base.copy(drawStyle = Stroke(width = 2f, join = StrokeJoin.Round)), color = Color.Black.copy(alpha = 0.85f))
+                        Text(t, style = base)
                     }
                     else -> Text(
                         t,
@@ -354,8 +762,69 @@ fun PlayerOverlay(model: AppModel, initial: PlayTarget, onClose: () -> Unit) {
         // ---------- карточка описания передачи (длинное OK) ----------
         detailProg?.let { prog -> ProgramDetailDialog(prog, channel.name, now, detailScroll) }
 
+        // двойное OK — полупрозрачная подсказка по кнопкам пульта + вход в параметры
+        if (helpOpen) {
+            Box(Modifier.fillMaxSize()) {
+                RemoteHelpOverlay()
+                Row(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    HelpChip("⚙  Параметры", helpSel == 0)
+                    HelpChip("Закрыть", helpSel == 1)
+                }
+            }
+        }
+
+        // ↑↓ — карточки истории каналов: текущий по центру, новее — сверху, старее — снизу
+        if (histOpen && histItems.isNotEmpty()) {
+            val itemH = 88.dp
+            Box(
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(Modifier.height(itemH * 5), contentAlignment = Alignment.TopCenter) {
+                    Column(
+                        Modifier.offset(y = itemH * (2 - histSel) + 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        histItems.forEachIndexed { i, ch ->
+                            val sel = i == histSel
+                            Row(
+                                Modifier.width(460.dp).height(itemH - 8.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (sel) C.Accent.copy(alpha = 0.94f) else C.Panel.copy(alpha = 0.72f))
+                                    .border(1.dp, if (sel) Color.Transparent else C.Border, RoundedCornerShape(16.dp))
+                                    .padding(horizontal = 18.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    Modifier.size(56.dp).clip(RoundedCornerShape(10.dp))
+                                        .background(Color.Black.copy(alpha = 0.28f)),
+                                    contentAlignment = Alignment.Center
+                                ) { Logo(ch.logo, 46.dp) }
+                                Spacer(Modifier.width(14.dp))
+                                Text(
+                                    ch.num.toString().padStart(3, '0'),
+                                    color = if (sel) C.OnAccent.copy(alpha = 0.8f) else C.Text2, fontSize = 14.sp
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    ch.name,
+                                    color = if (sel) C.OnAccent else C.Text,
+                                    fontSize = 20.sp,
+                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // ---------- OSD ----------
-        if (osd && !listOpen) {
+        if (osd && !menusOpen && !seekOpen) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                 Row(
                     Modifier
@@ -405,6 +874,21 @@ fun PlayerOverlay(model: AppModel, initial: PlayTarget, onClose: () -> Unit) {
                                     color = C.Text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            if (archiveProg != null) {
+                                val total = archDur.coerceAtLeast(1L)
+                                val frac = (archPos.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                Spacer(Modifier.height(5.dp))
+                                Box(
+                                    Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(C.Border)
+                                ) {
+                                    Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent))
+                                }
+                                Spacer(Modifier.height(5.dp))
+                                Text(
+                                    "${fmtTime(p.start + archPos)} / ${fmtDur((total - archPos).coerceAtLeast(0L))}",
+                                    color = C.Text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             if (archiveProg == null) {
                                 val frac = ((now - p.start).toFloat() / (p.end - p.start).toFloat()).coerceIn(0f, 1f)
                                 Spacer(Modifier.height(5.dp))
@@ -433,11 +917,10 @@ fun PlayerOverlay(model: AppModel, initial: PlayTarget, onClose: () -> Unit) {
                     Spacer(Modifier.width(16.dp))
                     Column(horizontalAlignment = Alignment.End) {
                         Text(fmtTime(now), color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                        Text("OK — инфо · удерж. OK — описание · ► список · ◄ гид", color = C.Text2.copy(alpha = 0.6f), fontSize = 11.sp)
                     }
                 }
             }
-        } else if (!osd && !listOpen && error != null) {
+        } else if (!osd && !menusOpen && error != null) {
             Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.TopCenter) {
                 Text(
                     "Ошибка: $error",
@@ -450,80 +933,260 @@ fun PlayerOverlay(model: AppModel, initial: PlayTarget, onClose: () -> Unit) {
             }
         }
 
-        // ---------- быстрый список каналов ----------
-        if (listOpen) {
-            Row(Modifier.fillMaxSize()) {
-                // превью слева: что играет сейчас
+        // ---------- плашка перемотки (▲ в плашке инфо; держится до BACK) ----------
+        if (seekOpen && !menusOpen) {
+            val arc = archiveProg
+            val total = archDur.coerceAtLeast(1L)
+            val frac = if (arc != null) (archPos.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+            else curProg?.let { p -> ((now - p.start).toFloat() / (p.end - p.start).toFloat()).coerceIn(0f, 1f) } ?: 0f
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                 Column(
-                    Modifier.weight(1f).fillMaxHeight().padding(start = 24.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.Bottom
+                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(
+                    // компактная инфо-плашка: логотип · канал · передача
+                    Row(
                         Modifier
-                            .width(320.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(C.Panel.copy(alpha = 0.92f))
-                            .border(1.dp, C.Border, RoundedCornerShape(14.dp))
-                            .padding(18.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(C.Panel.copy(alpha = 0.94f))
+                            .border(1.dp, C.Border, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                channel.num.toString().padStart(3, '0'),
-                                color = C.Accent, fontSize = 20.sp, fontWeight = FontWeight.Bold
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Logo(channel.logo, 40.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Text(channel.name, color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Spacer(Modifier.height(10.dp))
+                        Logo(channel.logo, 34.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(channel.num.toString().padStart(3, '0'), color = C.Accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(10.dp))
                         Text(
-                            curProg?.title ?: "Нет программы передач",
-                            color = C.Text, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
+                            channel.name, color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
-                        curProg?.let {
-                            Text(fmtTimeRange(it.start, it.end), color = C.Text2, fontSize = 13.sp)
+                        Spacer(Modifier.width(14.dp))
+                        Text(
+                            arc?.title ?: curProg?.title ?: "", color = C.Text2, fontSize = 15.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                        )
+                    }
+                    // плашка перемотки: круглая кнопка паузы слева от полосы
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(C.Panel.copy(alpha = 0.94f))
+                            .border(1.dp, C.Accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 22.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // круглая кнопка пауза/плей (OK): играет — контур, на паузе — залита акцентом
+                        Box(
+                            Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (playingNow) C.PanelHi else C.Accent)
+                                .border(2.dp, C.Accent, RoundedCornerShape(999.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (playingNow) {
+                                // две вертикальные полосы «пауза»
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Box(Modifier.width(5.dp).height(20.dp).clip(RoundedCornerShape(2.dp)).background(C.Accent))
+                                    Box(Modifier.width(5.dp).height(20.dp).clip(RoundedCornerShape(2.dp)).background(C.Accent))
+                                }
+                            } else {
+                                // треугольник «плей»
+                                Text("▶", color = Color(0xFF06121F), fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Spacer(Modifier.width(20.dp))
+                        Column(Modifier.weight(1f)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                if (arc != null) {
+                                    Text("◄  −10 с", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    Spacer(Modifier.width(20.dp))
+                                    Text("+10 с  ►", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                } else {
+                                    Text("ЭФИР", color = C.Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    if (arc != null) "${fmtTime(arc.start + archPos)} / ${fmtDur((total - archPos).coerceAtLeast(0L))}"
+                                    else (curProg?.let { "${fmtTime(it.start)} — ${fmtTime(it.end)}" } ?: ""),
+                                    color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(C.Border)) {
+                                Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent))
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                if (arc != null) "◄ ► — перемотка 10 с · OK — пауза · BACK — закрыть, ещё BACK — эфир"
+                                else "OK — пауза · BACK — закрыть",
+                                color = C.Text2, fontSize = 12.sp
+                            )
                         }
                     }
                 }
-                // список справа
+            }
+        }
+
+        // ---------- быстрый список каналов (►): каналы с передачами, ◄ — группы ----------
+        if (listOpen) {
+            val curGroupName = groupEntries.firstOrNull { it.first == listGroupId }?.second ?: "Каналы"
+            val selCh = listChannels.getOrNull(listSel) ?: channel
+            val selProg = listProgs[selCh.id] ?: if (selCh.id == channel.id) curProg else null
+            Row(Modifier.fillMaxSize()) {
+                // плашка слева внизу: что играет (превью выбранного канала)
+                // плашка слева: описание выделенной передачи на всю высоту окна
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().padding(start = 24.dp, top = 20.dp, bottom = 12.dp)
+                ) {
+                    if (!listLoading) {
+                        val desc = selProg?.desc.orEmpty().trim()
+                        if (desc.isNotEmpty()) Column(
+                            Modifier
+                                .fillMaxHeight()
+                                .width(440.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(C.Panel.copy(alpha = 0.92f))
+                                .border(1.dp, C.Border, RoundedCornerShape(14.dp))
+                                .verticalScroll(rememberScrollState())
+                                .padding(22.dp)
+                        ) {
+                            Text(
+                                desc,
+                                color = C.Text, fontSize = 16.sp, lineHeight = 23.sp
+                            )
+                        }
+                    }
+                }
+                // список справа: каналы группы или сами группы
                 Column(
                     Modifier
-                        .width(420.dp)
+                        .width(480.dp)
                         .fillMaxHeight()
                         .background(C.Panel.copy(alpha = 0.94f))
-                        .padding(vertical = 20.dp)
+                        .padding(top = 20.dp, bottom = 12.dp)
                 ) {
-                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                        itemsIndexed(model.channels, key = { _, ch -> ch.id }) { i, ch ->
-                            val focused = i == listSel
-                            val playing = ch.id == channel.id
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 2.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (focused) C.Accent else Color.Transparent)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    ch.num.toString(),
-                                    color = if (focused) C.OnAccent else C.Text2, fontSize = 14.sp,
-                                    modifier = Modifier.width(38.dp)
-                                )
-                                Text(
-                                    ch.name,
-                                    color = if (focused) C.OnAccent else C.Text,
-                                    fontSize = 16.sp,
-                                    fontWeight = if (playing) FontWeight.Bold else FontWeight.Normal,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (playing) Text("●", color = if (focused) C.OnAccent else C.Accent, fontSize = 12.sp)
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (listGroupOpen) "Группы каналов" else curGroupName,
+                            color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            if (listGroupOpen) "${groupEntries.size}" else "${listChannels.size}",
+                            color = C.Text2, fontSize = 14.sp
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    if (listLoading) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Dots() }
+                    } else if (listGroupOpen) {
+                        LazyColumn(state = groupState, modifier = Modifier.fillMaxSize()) {
+                            itemsIndexed(groupEntries, key = { _, g -> g.first ?: 0L }) { i, g ->
+                                val focused = i == groupSel
+                                val active = g.first == listGroupId
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (focused) C.Accent else Color.Transparent)
+                                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        g.second,
+                                        color = if (focused) C.OnAccent else C.Text,
+                                        fontSize = 17.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        "${g.third}",
+                                        color = if (focused) C.OnAccent.copy(alpha = 0.8f) else C.Text2,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                            itemsIndexed(listChannels, key = { _, ch -> ch.id }) { i, ch ->
+                                val focused = i == listSel
+                                val playing = ch.id == channel.id
+                                val p = listProgs[ch.id]
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (focused) C.Accent else Color.Transparent)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Logo(ch.logo, 40.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        ch.num.toString(),
+                                        color = if (focused) C.OnAccent else C.Text2, fontSize = 13.sp,
+                                        modifier = Modifier.width(34.dp)
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            ch.name,
+                                            color = if (focused) C.OnAccent else C.Text,
+                                            fontSize = 17.sp,
+                                            fontWeight = if (playing || focused) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            p?.title ?: "Нет программы передач",
+                                            color = if (focused) C.OnAccent.copy(alpha = 0.85f) else C.Text2,
+                                            fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (p != null) {
+                                            Spacer(Modifier.height(4.dp))
+                                            val frac = if (p.end > p.start) ((now - p.start).toFloat() / (p.end - p.start)).coerceIn(0f, 1f) else 0f
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Box(
+                                                    Modifier.weight(1f).height(3.dp)
+                                                        .clip(RoundedCornerShape(2.dp))
+                                                        .background(if (focused) C.OnAccent.copy(alpha = 0.35f) else C.PanelHi)
+                                                ) {
+                                                    Box(
+                                                        Modifier.fillMaxWidth(frac).height(3.dp)
+                                                            .background(if (focused) C.OnAccent else C.Accent)
+                                                    )
+                                                }
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    fmtTimeRange(p.start, p.end),
+                                                    color = if (focused) C.OnAccent.copy(alpha = 0.85f) else C.Text2,
+                                                    fontSize = 11.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (playing) Text("●", color = if (focused) C.OnAccent else C.Accent, fontSize = 12.sp)
+                                }
                             }
                         }
                     }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (listGroupOpen) "◄ ► — к каналам · OK — выбрать группу · BACK — назад"
+                        else "◄ — группы · OK — смотреть · удерж. OK — описание · BACK — закрыть",
+                        color = C.Text2.copy(alpha = 0.65f), fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    )
                 }
             }
         }
@@ -542,4 +1205,25 @@ fun PlayerOverlay(model: AppModel, initial: PlayTarget, onClose: () -> Unit) {
             }
         }
     }
+}
+
+/** Кнопка-плашка в подсказке по кнопкам пульта. */
+@Composable
+private fun HelpChip(text: String, focused: Boolean) {
+    Text(
+        text,
+        color = if (focused) C.OnAccent else C.Text,
+        fontSize = 16.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (focused) C.Accent else C.Panel)
+            .border(1.dp, if (focused) C.Accent else C.Border, RoundedCornerShape(12.dp))
+            .padding(horizontal = 22.dp, vertical = 10.dp)
+    )
+}
+
+private fun fmtDur(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s % 3600) / 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }

@@ -44,6 +44,12 @@ object M3u {
                     val name = pendingName.ifBlank { attrs["tvg-name"].orEmpty().ifBlank { "Канал $auto" } }
                     val group = attrs["group-title"].orEmpty().ifBlank { extgrp }.ifBlank { "Без группы" }
                     val num = attrs["tvg-chno"]?.toIntOrNull() ?: auto
+                    // tvg-rec="N" (дни архива) — так архив отдают панели вроде myprovider/ilook
+                    val recDays = attrs["tvg-rec"]?.toIntOrNull() ?: 0
+                    val cDays = attrs["catchup-days"]?.toIntOrNull() ?: recDays
+                    val cMode = attrs["catchup"].orEmpty().ifBlank {
+                        if (cDays > 0 || attrs["catchup-source"].orEmpty().isNotBlank()) "append" else ""
+                    }
                     channels += ParsedChannel(
                         group = group,
                         num = num,
@@ -51,10 +57,10 @@ object M3u {
                         logo = attrs["tvg-logo"].orEmpty(),
                         streamUrl = line,
                         tvgId = attrs["tvg-id"].orEmpty(),
-                        catchupMode = attrs["catchup"].orEmpty(),
-                        catchupDays = attrs["catchup-days"]?.toIntOrNull() ?: 0,
+                        catchupMode = cMode,
+                        catchupDays = cDays,
                         catchupSource = attrs["catchup-source"].orEmpty(),
-                        archiveMinutes = 0,
+                        archiveMinutes = if (cDays > 0) cDays * 1440 else 0,
                     )
                 }
                 pending = null

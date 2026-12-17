@@ -272,6 +272,29 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         }
     }
 
+    /** Разовое обновление флагов архива (tvg-rec) без перезаписи каналов и программ. */
+    fun updateCatchup(playlistId: Long, parsed: List<ParsedChannel>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            parsed.forEach { ch ->
+                if (ch.archiveMinutes <= 0 && ch.catchupMode.isBlank() && ch.catchupSource.isBlank()) return@forEach
+                val v = ContentValues()
+                v.put("catchup_mode", ch.catchupMode)
+                v.put("catchup_days", ch.catchupDays)
+                v.put("catchup_source", ch.catchupSource)
+                v.put("archive_minutes", ch.archiveMinutes)
+                db.update(
+                    "channels", v, "playlist_id=? AND stream_url=?",
+                    arrayOf(playlistId.toString(), ch.streamUrl)
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     // ---------- EPG ----------
 
     fun programCount(playlistId: Long): Int {
@@ -380,4 +403,46 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
             db.endTransaction()
         }
     }
+
+    /** Текущая передача для каждого канала (пачкой, для списка каналов). */
+    fun currentPrograms(channelIds: List<Long>, now: Long): Map<Long, Program> {
+        val out = HashMap<Long, Program>()
+        if (channelIds.isEmpty()) return out
+        channelIds.chunked(400).forEach { part ->
+            val ids = part.joinToString(",")
+            readableDatabase.rawQuery(
+                "SELECT channel_id, start_utc, end_utc, title, desc FROM programs " +
+                    "WHERE channel_id IN ($ids) AND start_utc<=? AND end_utc>?",
+                arrayOf(now.toString(), now.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val p = Program(c.getLong(0), c.getLong(1), c.getLong(2), c.getString(3), c.getString(4))
+                    if (!out.containsKey(p.channelId)) out[p.channelId] = p
+                }
+            }
+        }
+        return out
+    }
+
+    /** Число каналов: всего, в избранном и по группам. */
+    fun groupStats(playlistId: Long): GroupStats {
+        var total = 0
+        var fav = 0
+        val per = HashMap<Long, Int>()
+        readableDatabase.rawQuery(
+            "SELECT group_id, COUNT(*), SUM(favorite) FROM channels WHERE playlist_id=? GROUP BY group_id",
+            arrayOf(playlistId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val n = c.getInt(1)
+                per[c.getLong(0)] = n
+                total += n
+                fav += c.getInt(2)
+            }
+        }
+        return GroupStats(total, fav, per)
+    }
 }
+
+/** Счётчики каналов для меню групп. */
+data class GroupStats(val total: Int, val favorites: Int, val perGroup: Map<Long, Int>)
