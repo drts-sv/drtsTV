@@ -531,28 +531,27 @@ fun GuideScreen(
                             else -> model.groupStats.perGroup[v]
                         }
                         Row(
-                            Modifier.fillMaxWidth().height(78.dp).padding(vertical = 3.dp),
+                            Modifier.fillMaxWidth().height(26.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
                                 Modifier
                                     .fillMaxSize()
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(6.dp))
                                     .background(if (selected) C.Panel2.copy(alpha = 0.72f) else Color(0x00000000))
                                     .padding(end = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
                                     Modifier
-                                        .width(3.dp).fillMaxHeight().padding(vertical = 6.dp)
-                                        .clip(RoundedCornerShape(3.dp))
+                                        .width(3.dp).fillMaxHeight()
                                         .background(if (selected) C.Accent else Color.Transparent)
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     opt.title,
                                     color = if (selected) C.Text else if (activeGroup) C.Accent else C.Text,
-                                    fontSize = 14.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = if (selected || activeGroup) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
@@ -592,11 +591,12 @@ fun GuideScreen(
                 }
                 itemsIndexed(channels, key = { _, ch -> ch.id }) { idx, ch ->
                     val isSel = idx == selCh
+                    val rowH = if (isSel) 78.dp else 34.dp
                     val chSlots = remember(programs[ch.id], windowStart, windowEnd) {
                         slotsFor(programs[ch.id], windowStart, windowEnd)
                     }
                     Row(
-                        Modifier.fillMaxWidth().height(78.dp).padding(vertical = 3.dp),
+                        Modifier.fillMaxWidth().height(rowH).padding(vertical = if (isSel) 3.dp else 1.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // --- канал ---
@@ -620,30 +620,30 @@ fun GuideScreen(
                             Text(
                                 ch.num.toString(),
                                 color = C.Text2,
-                                fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.width(26.dp)
+                                fontSize = if (isSel) 15.sp else 11.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.width(if (isSel) 26.dp else 20.dp)
                             )
-                            Logo(ch.logo, 40.dp)
-                            Spacer(Modifier.width(9.dp))
+                            Logo(ch.logo, if (isSel) 40.dp else 22.dp)
+                            Spacer(Modifier.width(if (isSel) 9.dp else 6.dp))
                             Text(
                                 ch.name,
                                 color = if (playing) Color(0xFF7CC4FF) else C.Text,
-                                fontSize = 16.sp,
+                                fontSize = if (isSel) 16.sp else 12.sp,
                                 fontWeight = if (isSel || playing) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            if (ch.favorite) {
+                            if (ch.favorite && isSel) {
                                 Spacer(Modifier.width(4.dp))
                                 Text("★", color = Color(0xFFFFD166), fontSize = 13.sp)
                             }
                             if (playing) {
                                 Spacer(Modifier.width(5.dp))
-                                Text("▶", color = C.Accent, fontSize = 12.sp)
+                                Text("▶", color = C.Accent, fontSize = if (isSel) 12.sp else 9.sp)
                             }
-                            if (Archive.available(ch)) {
+                            if (Archive.available(ch) && isSel) {
                                 Spacer(Modifier.width(5.dp))
-                                Text("◔", color = C.Text2.copy(alpha = 0.8f), fontSize = 13.sp)
+                                ArchiveIcon(13.dp, C.Text2.copy(alpha = 0.85f))
                             }
                         }
 
@@ -683,16 +683,11 @@ fun GuideScreen(
                                         val cur = now in slot.start until slot.end
                                         val past = slot.end <= now
                                         val focused = idx == selCh && area == Area.GRID && pi == selProg
+                                        val hasArch = Archive.inWindow(ch, slot.end, now)
                                         Box(
                                             Modifier
                                                 .width(dur)
                                                 .fillMaxHeight()
-                                                .padding(horizontal = 2.dp)
-                                                .graphicsLayer {
-                                                    val sc = if (focused) 1.02f else 1f
-                                                    scaleX = sc; scaleY = sc
-                                                }
-                                                .clip(RoundedCornerShape(11.dp))
                                                 .background(
                                                     when {
                                                         focused -> Color(0xFF4A5E74)
@@ -701,53 +696,54 @@ fun GuideScreen(
                                                         else -> C.Panel.copy(alpha = 0.78f)
                                                     }
                                                 )
-                                                .border(
-                                                    if (focused) 2.dp else 1.dp,
-                                                    when {
-                                                        focused -> Color(0xFFF2F7FC)
-                                                        cur -> C.Accent.copy(alpha = 0.35f)
-                                                        else -> C.Border
-                                                    },
-                                                    RoundedCornerShape(11.dp)
-                                                )
+                                                .then(if (focused) Modifier.border(2.dp, Color(0xFFF2F7FC)) else Modifier)
                                         ) {
-                                            // слишком узкая плашка — выводим только время
-                                            val narrow = dur < 96.dp
-                                            Column(Modifier.fillMaxSize().padding(horizontal = if (narrow) 4.dp else 10.dp, vertical = 6.dp)) {
-                                                if (narrow) {
-                                                    Spacer(Modifier.weight(1f))
-                                                } else {
-                                                    Text(
-                                                        slot.prog.title.ifBlank { "Без названия" },
-                                                        color = if (past) C.Text2 else C.Text,
-                                                        fontSize = 15.sp,
-                                                        fontWeight = if (cur) FontWeight.SemiBold else FontWeight.Normal,
-                                                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                                        lineHeight = 17.sp,
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                }
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    if (past && !narrow && Archive.available(ch)) {
-                                                        Text("АРХИВ", color = C.Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                            if (isSel) {
+                                                // слишком узкая плашка — выводим только время
+                                                val narrow = dur < 96.dp
+                                                Column(Modifier.fillMaxSize().padding(horizontal = if (narrow) 4.dp else 10.dp, vertical = 6.dp)) {
+                                                    if (narrow) {
                                                         Spacer(Modifier.weight(1f))
-                                                    }
-                                                    Text(
-                                                        if (narrow) fmtTime(slot.start) else fmtTimeRange(slot.start, slot.end),
-                                                        color = C.Text2, fontSize = if (narrow) 10.sp else 11.sp
-                                                    )
-                                                }
-                                                if (cur) {
-                                                    val frac = ((now - slot.start).toFloat() / (slot.end - slot.start).toFloat()).coerceIn(0f, 1f)
-                                                    Box(
-                                                        Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(C.Border)
-                                                    ) {
-                                                        Box(
-                                                            Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent)
+                                                    } else {
+                                                        Text(
+                                                            slot.prog.title.ifBlank { "Без названия" },
+                                                            color = if (past) C.Text2 else C.Text,
+                                                            fontSize = 15.sp,
+                                                            fontWeight = if (cur) FontWeight.SemiBold else FontWeight.Normal,
+                                                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                                            lineHeight = 17.sp,
+                                                            modifier = Modifier.weight(1f)
                                                         )
+                                                    }
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        if (hasArch && !narrow) {
+                                                            ArchiveIcon(12.dp)
+                                                            Spacer(Modifier.weight(1f))
+                                                        }
+                                                        Text(
+                                                            if (narrow) fmtTime(slot.start) else fmtTimeRange(slot.start, slot.end),
+                                                            color = C.Text2, fontSize = if (narrow) 10.sp else 11.sp
+                                                        )
+                                                    }
+                                                    if (cur) {
+                                                        val frac = ((now - slot.start).toFloat() / (slot.end - slot.start).toFloat()).coerceIn(0f, 1f)
+                                                        Box(
+                                                            Modifier.fillMaxWidth().height(3.dp).background(C.Border)
+                                                        ) {
+                                                            Box(
+                                                                Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent)
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
+                                            // тонкая полупрозрачная линия-разделитель вместо отдельной карточки
+                                            Box(
+                                                Modifier
+                                                    .align(Alignment.CenterEnd)
+                                                    .width(1.dp).fillMaxHeight()
+                                                    .background(Color.White.copy(alpha = 0.10f))
+                                            )
                                         }
                                         cursor = slot.end
                                     }

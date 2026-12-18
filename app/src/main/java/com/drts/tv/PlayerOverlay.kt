@@ -107,6 +107,11 @@ fun PlayerOverlay(
     var channel by remember { mutableStateOf(initial.channel) }
     LaunchedEffect(channel.id) { model.setLastChannel(channel.id, channel.name) }
     var archiveProg by remember { mutableStateOf(if (initial.archive) initial.program else null) }
+    // флаг для индикатора обновления телепрограммы: он ставится левее значка «архив», не поверх него
+    LaunchedEffect(initial.archive, archiveProg != null) {
+        model.archiveActive = archiveProg != null || initial.archive
+    }
+    DisposableEffect(Unit) { onDispose { model.archiveActive = false } }
     var urls by remember { mutableStateOf<List<String>>(emptyList()) }
     var urlIdx by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -141,6 +146,7 @@ fun PlayerOverlay(
     var okJob by remember { mutableStateOf<Job?>(null) }
     var histOpen by remember { mutableStateOf(false) }
     var histItems by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    var histProgs by remember { mutableStateOf<Map<Long, Program>>(emptyMap()) }
     var histSel by remember { mutableIntStateOf(0) }
     var histJob by remember { mutableStateOf<Job?>(null) }
     var detailFresh by remember { mutableStateOf(false) }
@@ -271,6 +277,11 @@ fun PlayerOverlay(
                 histItems = items
                 histSel = items.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
                 histOpen = true
+                histProgs = emptyMap()
+                scope.launch {
+                    val m = model.currentPrograms(items.map { it.id }, System.currentTimeMillis())
+                    if (histOpen) histProgs = m
+                }
                 histJob?.cancel()
                 histJob = scope.launch {
                     delay(2500)
@@ -502,6 +513,8 @@ fun PlayerOverlay(
                             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
                             KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                             KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> togglePause()
+                            // вниз — скрыть плашку перемотки и вернуть инфо-плашку
+                            KeyEvent.KEYCODE_DPAD_DOWN -> { seekOpen = false; osd = true; osdTick += 1 }
                             else -> {}
                         }
                     }
@@ -809,13 +822,23 @@ fun PlayerOverlay(
                                     color = if (sel) C.OnAccent.copy(alpha = 0.8f) else C.Text2, fontSize = 14.sp
                                 )
                                 Spacer(Modifier.width(12.dp))
-                                Text(
-                                    ch.name,
-                                    color = if (sel) C.OnAccent else C.Text,
-                                    fontSize = 20.sp,
-                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        ch.name,
+                                        color = if (sel) C.OnAccent else C.Text,
+                                        fontSize = 20.sp,
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                    val hp = histProgs[ch.id]
+                                    if (hp != null) {
+                                        Text(
+                                            hp.title.ifBlank { "Без названия" },
+                                            color = if (sel) C.OnAccent.copy(alpha = 0.78f) else C.Text2,
+                                            fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1000,19 +1023,27 @@ fun PlayerOverlay(
                         }
                         Spacer(Modifier.width(20.dp))
                         Column(Modifier.weight(1f)) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.fillMaxWidth()) {
                                 if (arc != null) {
-                                    Text("◄  −10 с", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                    Spacer(Modifier.width(20.dp))
-                                    Text("+10 с  ►", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    Row(
+                                        Modifier.align(Alignment.Center),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("◄  −10 с", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                        Spacer(Modifier.width(20.dp))
+                                        Text("+10 с  ►", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    }
                                 } else {
-                                    Text("ЭФИР", color = C.Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "ЭФИР", color = C.Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.align(Alignment.CenterStart)
+                                    )
                                 }
-                                Spacer(Modifier.weight(1f))
                                 Text(
                                     if (arc != null) "${fmtTime(arc.start + archPos)} / ${fmtDur((total - archPos).coerceAtLeast(0L))}"
                                     else (curProg?.let { "${fmtTime(it.start)} — ${fmtTime(it.end)}" } ?: ""),
-                                    color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium
+                                    color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.align(Alignment.CenterEnd)
                                 )
                             }
                             Spacer(Modifier.height(8.dp))
@@ -1021,7 +1052,7 @@ fun PlayerOverlay(
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                if (arc != null) "◄ ► — перемотка 10 с · OK — пауза · BACK — закрыть, ещё BACK — эфир"
+                                if (arc != null) "◄ ► — перемотка 10 с · OK — пауза · ▼ — инфо · BACK — закрыть, ещё BACK — эфир"
                                 else "OK — пауза · BACK — закрыть",
                                 color = C.Text2, fontSize = 12.sp
                             )
@@ -1187,6 +1218,23 @@ fun PlayerOverlay(
                         color = C.Text2.copy(alpha = 0.65f), fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 24.dp)
                     )
+                }
+            }
+        }
+
+        // значок «архив» — только иконка 38×38 в правом нижнем углу (значок обновления телепрограммы встаёт левее на той же линии)
+        if (archiveProg != null && !menusOpen && !osd && !seekOpen) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
+                Box(
+                    Modifier
+                        .padding(end = 22.dp, bottom = 18.dp)
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(Color(0xFF101A26).copy(alpha = 0.86f))
+                        .border(1.dp, Color(0xFF3EA6FF).copy(alpha = 0.5f), RoundedCornerShape(11.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    ArchiveIcon(20.dp, Color(0xFF7CC4FF))
                 }
             }
         }

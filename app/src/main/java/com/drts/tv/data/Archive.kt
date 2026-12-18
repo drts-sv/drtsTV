@@ -9,6 +9,14 @@ object Archive {
     fun available(ch: Channel): Boolean =
         ch.archiveMinutes > 0 || ch.catchupSource.isNotBlank() || ch.catchupMode.isNotBlank()
 
+    /** Передача уже прошла и ещё попадает в окно архива канала. */
+    fun inWindow(ch: Channel, progEnd: Long, now: Long): Boolean {
+        if (!available(ch) || progEnd > now) return false
+        if (ch.catchupDays > 0) return progEnd >= now - ch.catchupDays * 86_400_000L
+        if (ch.archiveMinutes > 0) return progEnd >= now - ch.archiveMinutes * 60_000L
+        return true
+    }
+
     fun urls(pl: Playlist, ch: Channel, prog: Program): List<String> {
         if (!available(ch)) return emptyList()
         if (prog.end > System.currentTimeMillis()) return emptyList()

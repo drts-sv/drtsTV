@@ -2,6 +2,7 @@ package com.drts.tv
 
 import android.content.Context
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.drts.tv.data.Channel
@@ -65,6 +66,10 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     fun cycleClock(dir: Int) = applyClockMode(clockMode + dir)
     var epgUpdating by mutableStateOf(false); private set
     var epgStage by mutableStateOf<String?>(null)
+    /** Процент загрузки телепрограммы (0 — только начали, мерцает; 100 — готово). */
+    var epgPercent by mutableIntStateOf(0)
+    /** Идёт воспроизведение из архива — значок «АРХИВ» в правом нижнем углу. */
+    var archiveActive by mutableStateOf(false)
     var epgVersion by mutableStateOf(0); private set
 
     fun setEpgPeriod(h: Int) { epgPeriodHours = h; prefs.edit().putInt("epg_period_h", h).apply() }
@@ -318,9 +323,15 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         scope.launch {
             epgUpdating = true
             epgStage = "Телепрограмма: загрузка…"
+            epgPercent = 0
             try {
                 val n = withContext(Dispatchers.IO) {
-                    Sync.syncEpg(app, pl.copy(epgUrl = epgUrlFor(pl))) { st -> scope.launch(Dispatchers.Main) { epgStage = st } }
+                    Sync.syncEpg(app, pl.copy(epgUrl = epgUrlFor(pl))) { st ->
+                        scope.launch(Dispatchers.Main) {
+                            epgStage = st
+                            Regex("(\\d+)%").find(st)?.let { epgPercent = it.groupValues[1].toInt().coerceIn(0, 100) }
+                        }
+                    }
                 }
                 prefs.edit().putLong("epg_updated_at", System.currentTimeMillis()).apply()
                 epgVersion += 1

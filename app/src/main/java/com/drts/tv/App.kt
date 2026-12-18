@@ -23,6 +23,11 @@ import androidx.compose.foundation.layout.size
 import com.drts.tv.data.Program
 import androidx.compose.foundation.ScrollState
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.draw.alpha
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -144,8 +149,8 @@ fun TvApp() {
             SyncOverlay(model.syncStage ?: "")
         }
 
-        // Полупрозрачная анимация фонового обновления телепрограммы
-        model.epgStage?.let { EpgUpdateOverlay(it) }
+        // Индикатор обновления телепрограммы: «Обновление телепрограммы…» → сворачивается в иконку с кольцом
+        EpgUpdateBadge(active = model.epgStage != null, percent = model.epgPercent, archiveActive = model.archiveActive)
 
         model.syncError?.let { err ->
             ErrorBanner(err) { model.syncError = null }
@@ -195,21 +200,149 @@ fun SyncOverlay(stage: String) {
 }
 
 @Composable
-fun EpgUpdateOverlay(stage: String) {
-    Box(
-        Modifier.fillMaxSize(),
-        contentAlignment = Alignment.BottomEnd
-    ) {
-        Text(
-            stage,
-            color = C.Text, fontSize = 13.sp,
-            modifier = Modifier
-                .padding(16.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(C.Panel.copy(alpha = 0.80f))
-                .border(1.dp, C.Border, RoundedCornerShape(8.dp))
-                .padding(horizontal = 12.dp, vertical = 5.dp)
+fun EpgUpdateBadge(active: Boolean, percent: Int, archiveActive: Boolean) {
+    // 0 — скрыт, 1 — надпись, 2 — иконка с кольцом, 3 — готово (галка)
+    var phase by remember { mutableStateOf(0) }
+    var wasActive by remember { mutableStateOf(false) }
+    LaunchedEffect(active) {
+        if (active) {
+            wasActive = true
+            phase = 1
+            delay(2500)
+            if (phase == 1) phase = 2
+        } else if (wasActive) {
+            phase = 3
+            delay(900)
+            phase = 0
+            wasActive = false
+        }
+    }
+    if (phase == 0) return
+    val t by androidx.compose.animation.core.animateFloatAsState(
+        if (phase == 1) 1f else 0f,
+        tween(420, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "epg_w"
+    )
+    val w = (72f + (352f - 72f) * t).dp
+    val textAlpha by androidx.compose.animation.core.animateFloatAsState(
+        if (phase == 1) 1f else 0f, tween(if (phase == 1) 220 else 120), label = "epg_a"
+    )
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
+        Box(
+            Modifier
+                .padding(end = if (archiveActive) 70.dp else 22.dp, bottom = 18.dp)
+                .width(w).height(72.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF15181C).copy(alpha = 0.86f))
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+        ) {
+            androidx.compose.foundation.layout.Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Обновление телепрограммы…",
+                    color = Color(0xFFF1F3F5), fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, softWrap = false,
+                    modifier = Modifier.weight(1f).alpha(textAlpha).padding(start = 22.dp)
+                )
+                Box(Modifier.width(72.dp).height(72.dp), contentAlignment = Alignment.Center) {
+                    EpgRing(
+                        progress = if (phase == 3) 1f else (percent / 100f),
+                        pulsing = phase == 2 && percent == 0,
+                        done = phase == 3,
+                    )
+                    EpgIcon(done = phase == 3, breathing = phase == 2 && percent == 0)
+                }
+            }
+        }
+    }
+}
+
+/** Значок «архив»: часы с обратной стрелкой. */
+@Composable
+fun ArchiveIcon(sz: Dp = 14.dp, color: Color = C.Accent) {
+    Canvas(Modifier.size(sz)) {
+        val s = sz.toPx()
+        val sw = s * 0.12f
+        val r = s * 0.40f
+        val cc = Offset(size.width / 2f, size.height / 2f)
+        // дуга с разрывом слева сверху (там стрелка)
+        drawArc(
+            color = color, startAngle = -55f, sweepAngle = 290f, useCenter = false,
+            topLeft = Offset(cc.x - r, cc.y - r), size = Size(r * 2f, r * 2f),
+            style = Stroke(sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
         )
+        // наконечник стрелки
+        val ax = cc.x - r * 0.62f
+        val ay = cc.y - r * 0.80f
+        val al = r * 0.55f
+        drawLine(color, Offset(ax, ay), Offset(ax + al, ay), sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(color, Offset(ax, ay), Offset(ax, ay + al), sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        // стрелки часов
+        drawLine(color, Offset(cc.x, cc.y), Offset(cc.x, cc.y - r * 0.52f), sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(color, Offset(cc.x, cc.y), Offset(cc.x + r * 0.42f, cc.y + r * 0.22f), sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+    }
+}
+
+/** Кольцо прогресса 52 dp вокруг иконки. */
+@Composable
+private fun EpgRing(progress: Float, pulsing: Boolean, done: Boolean) {
+    val pulse by rememberInfiniteTransition(label = "epg_pulse").animateFloat(
+        initialValue = 0.5f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(675), RepeatMode.Reverse), label = "epg_pulse_v"
+    )
+    Canvas(Modifier.size(52.dp)) {
+        val sw = 4.dp.toPx()
+        val r = (size.minDimension - sw) / 2f
+        val cc = Offset(size.width / 2f, size.height / 2f)
+        val trackA = if (pulsing) 0.10f + 0.45f * (pulse - 0.5f) / 0.5f else 0.14f
+        val trackC = if (pulsing) Color(0xFF3EA6FF).copy(alpha = trackA) else Color.White.copy(alpha = trackA)
+        drawCircle(color = trackC, radius = r, center = cc, style = Stroke(sw))
+        val sweep = if (done) 360f else 360f * progress.coerceIn(0f, 1f)
+        if (sweep > 0f) {
+            drawArc(
+                color = if (done) Color(0xFF4CD964) else Color(0xFF3EA6FF),
+                startAngle = -90f, sweepAngle = sweep, useCenter = false,
+                topLeft = Offset(cc.x - r, cc.y - r), size = Size(r * 2f, r * 2f),
+                style = Stroke(sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            )
+        }
+    }
+}
+
+/** Иконка телепрограммы (TV + строки) в центре кольца; в конце — галка. */
+@Composable
+private fun EpgIcon(done: Boolean, breathing: Boolean) {
+    val pulse by rememberInfiniteTransition(label = "epg_ico").animateFloat(
+        initialValue = 0.35f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(675), RepeatMode.Reverse), label = "epg_ico_v"
+    )
+    val a = if (breathing) pulse else 1f
+    Canvas(Modifier.size(28.dp)) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.8.dp.toPx()
+        if (done) {
+            val c = Color(0xFF9BE7A8)
+            val sw2 = 2.2.dp.toPx()
+            drawLine(c, Offset(w * 0.24f, h * 0.54f), Offset(w * 0.42f, h * 0.72f), sw2, androidx.compose.ui.graphics.StrokeCap.Round)
+            drawLine(c, Offset(w * 0.42f, h * 0.72f), Offset(w * 0.78f, h * 0.30f), sw2, androidx.compose.ui.graphics.StrokeCap.Round)
+        } else {
+            val col = Color(0xFFF1F3F5).copy(alpha = a)
+            val l = w * 0.10f
+            val tp = h * 0.20f
+            val rw = w * 0.80f
+            val rh = h * 0.60f
+            drawRoundRect(
+                color = col, topLeft = Offset(l, tp), size = Size(rw, rh),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.10f), style = Stroke(sw)
+            )
+            val y1 = tp + rh * 0.30f
+            val y2 = tp + rh * 0.52f
+            val y3 = tp + rh * 0.74f
+            val cap = androidx.compose.ui.graphics.StrokeCap.Round
+            drawLine(col, Offset(w * 0.28f, y1), Offset(w * 0.50f, y1), sw, cap)
+            drawLine(col, Offset(w * 0.28f, y2), Offset(w * 0.72f, y2), sw, cap)
+            drawLine(col, Offset(w * 0.28f, y3), Offset(w * 0.44f, y3), sw, cap)
+        }
     }
 }
 
