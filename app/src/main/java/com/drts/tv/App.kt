@@ -223,27 +223,27 @@ fun EpgUpdateBadge(active: Boolean, percent: Int, archiveActive: Boolean) {
         tween(420, easing = androidx.compose.animation.core.FastOutSlowInEasing),
         label = "epg_w"
     )
-    val w = (72f + (352f - 72f) * t).dp
+    val w = (38f + (300f - 38f) * t).dp
     val textAlpha by androidx.compose.animation.core.animateFloatAsState(
         if (phase == 1) 1f else 0f, tween(if (phase == 1) 220 else 120), label = "epg_a"
     )
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
         Box(
             Modifier
-                .padding(end = if (archiveActive) 70.dp else 22.dp, bottom = 18.dp)
-                .width(w).height(72.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF15181C).copy(alpha = 0.86f))
-                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                .padding(end = if (archiveActive) 68.dp else 22.dp, bottom = 18.dp)
+                .width(w).height(38.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(Color(0xFF15181C).copy(alpha = 0.43f))
+                .border(1.dp, Color.White.copy(alpha = 0.04f), RoundedCornerShape(11.dp))
         ) {
             androidx.compose.foundation.layout.Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Обновление телепрограммы…",
-                    color = Color(0xFFF1F3F5), fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFFF1F3F5).copy(alpha = 0.85f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, softWrap = false,
-                    modifier = Modifier.weight(1f).alpha(textAlpha).padding(start = 22.dp)
+                    modifier = Modifier.weight(1f).alpha(textAlpha).padding(start = 14.dp)
                 )
-                Box(Modifier.width(72.dp).height(72.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.width(38.dp).height(38.dp), contentAlignment = Alignment.Center) {
                     EpgRing(
                         progress = if (phase == 3) 1f else (percent / 100f),
                         pulsing = phase == 2 && percent == 0,
@@ -289,8 +289,8 @@ private fun EpgRing(progress: Float, pulsing: Boolean, done: Boolean) {
         initialValue = 0.5f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(675), RepeatMode.Reverse), label = "epg_pulse_v"
     )
-    Canvas(Modifier.size(52.dp)) {
-        val sw = 4.dp.toPx()
+    Canvas(Modifier.size(30.dp)) {
+        val sw = size.minDimension * 0.085f
         val r = (size.minDimension - sw) / 2f
         val cc = Offset(size.width / 2f, size.height / 2f)
         val trackA = if (pulsing) 0.10f + 0.45f * (pulse - 0.5f) / 0.5f else 0.14f
@@ -315,14 +315,14 @@ private fun EpgIcon(done: Boolean, breathing: Boolean) {
         initialValue = 0.35f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(675), RepeatMode.Reverse), label = "epg_ico_v"
     )
-    val a = if (breathing) pulse else 1f
-    Canvas(Modifier.size(28.dp)) {
+    val a = (if (breathing) pulse else 1f) * 0.85f
+    Canvas(Modifier.size(15.dp)) {
         val w = size.width
         val h = size.height
-        val sw = 1.8.dp.toPx()
+        val sw = w * 0.115f
         if (done) {
             val c = Color(0xFF9BE7A8)
-            val sw2 = 2.2.dp.toPx()
+            val sw2 = w * 0.14f
             drawLine(c, Offset(w * 0.24f, h * 0.54f), Offset(w * 0.42f, h * 0.72f), sw2, androidx.compose.ui.graphics.StrokeCap.Round)
             drawLine(c, Offset(w * 0.42f, h * 0.72f), Offset(w * 0.78f, h * 0.30f), sw2, androidx.compose.ui.graphics.StrokeCap.Round)
         } else {

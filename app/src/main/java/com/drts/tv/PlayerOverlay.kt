@@ -1230,8 +1230,8 @@ fun PlayerOverlay(
                         .padding(end = 22.dp, bottom = 18.dp)
                         .size(38.dp)
                         .clip(RoundedCornerShape(11.dp))
-                        .background(Color(0xFF101A26).copy(alpha = 0.86f))
-                        .border(1.dp, Color(0xFF3EA6FF).copy(alpha = 0.5f), RoundedCornerShape(11.dp)),
+                        .background(Color(0xFF101A26).copy(alpha = 0.43f))
+                        .border(1.dp, Color(0xFF3EA6FF).copy(alpha = 0.25f), RoundedCornerShape(11.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     ArchiveIcon(20.dp, Color(0xFF7CC4FF))
