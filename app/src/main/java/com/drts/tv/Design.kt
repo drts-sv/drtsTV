@@ -7,11 +7,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import com.drts.tv.data.Net
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +22,21 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Токены оформления: тёмный «кабельный» вид, синий акцент. */
+data class AccentSkin(val name: String, val color: Color)
+
+/** Варианты акцентного цвета (название + цвет). */
+val ACCENTS = listOf(
+    AccentSkin("Синий", Color(0xFF3EA6FF)),
+    AccentSkin("Зелёный", Color(0xFF5FD68B)),
+    AccentSkin("Бирюзовый", Color(0xFF2ED3C6)),
+    AccentSkin("Оранжевый", Color(0xFFFF9E3D)),
+    AccentSkin("Жёлтый", Color(0xFFFFD24D)),
+    AccentSkin("Красный", Color(0xFFFF5C5C)),
+    AccentSkin("Розовый", Color(0xFFFF74B3)),
+    AccentSkin("Фиолетовый", Color(0xFFA98BFF)),
+)
+
+/** Токены оформления: тёмный «кабельный» вид, акцент меняется в настройках. */
 object C {
     val Bg = Color(0xFF0B0D10)
     val Bg2 = Color(0xFF12161B)
@@ -29,10 +45,14 @@ object C {
     val PanelHi = Color(0xFF26303A)
     val Text = Color(0xFFF1F3F5)
     val Text2 = Color(0xFF9AA0A6)
-    val Accent = Color(0xFF3EA6FF)
     val OnAccent = Color(0xFF06121F)
     val Border = Color(0x22FFFFFF)
     val Scrim = Color(0xCC000000)
+
+    // Акцент — snapshot-состояние: чтение в composable/onDraw подписывается на смену цвета.
+    private val accentState = mutableStateOf(Color(0xFF3EA6FF))
+    val Accent: Color get() = accentState.value
+    fun setAccent(c: Color) { accentState.value = c }
 }
 
 // SimpleDateFormat дорогой в создании, а вызывается на каждый элемент списков/OSD — держим по экземпляру на поток.
@@ -72,10 +92,20 @@ object Logos {
         return withContext(Dispatchers.IO) {
             try {
                 Net.open(url, 12000).use { ins ->
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                    val bmp: Bitmap = BitmapFactory.decodeStream(ins, null, opts) ?: return@withContext null
-                    val scaled = Bitmap.createScaledBitmap(bmp, 96, 96, true)
-                    val ib = scaled.asImageBitmap()
+                    // Без inSampleSize: он резал логотип вчетверо (маленький стало 96×96 из 24×24 — мыло).
+                    // Уменьшаем только крупные исходники, строго сохраняя пропорции.
+                    val bmp: Bitmap = BitmapFactory.decodeStream(ins) ?: return@withContext null
+                    val maxSide = maxOf(bmp.width, bmp.height)
+                    val out = if (maxSide > 160) {
+                        val k = 160f / maxSide
+                        Bitmap.createScaledBitmap(
+                            bmp,
+                            (bmp.width * k).toInt().coerceAtLeast(1),
+                            (bmp.height * k).toInt().coerceAtLeast(1),
+                            true
+                        )
+                    } else bmp
+                    val ib = out.asImageBitmap()
                     synchronized(cache) { cache.put(url, ib) }
                     ib
                 }
@@ -93,6 +123,6 @@ fun Logo(url: String, size: Dp) {
     }
     val ib = bmp
     if (ib != null) {
-        Image(bitmap = ib, contentDescription = null, modifier = Modifier.size(size))
+        Image(bitmap = ib, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.size(size))
     }
 }

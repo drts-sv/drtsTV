@@ -83,12 +83,12 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
 
     val sections = listOf(
         "Плейлист и EPG" to "источники, обновление",
-        "Оформление" to "часы, прозрачность, тема",
+        "Оформление" to "часы, прозрачность, кадр, акцент",
         "Помощь" to "кнопки пульта",
     )
     val rows: List<String> = when (section) {
         0 -> listOf("pl", "add", "epg", "period", "autostart", "check")
-        1 -> listOf("clock", "osd", "theme")
+        1 -> listOf("clock", "osd", "frame", "accent")
         else -> listOf("help")
     }
 
@@ -197,12 +197,10 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
             "pl" -> if (sub == 1) model.active?.let { model.sync(it) } else openWin("playlists")
             "add" -> { okLock = SystemClock.uptimeMillis() + 350; confirmDel = null; win = null; onAdd() }
             "epg" -> if (sub == 1) model.refreshEpg() else openWin("epg")
-            "period" -> periodCycle(1)
-            "autostart" -> model.toggleAutoStart()
+            "period", "autostart" -> {}   // значения меняются только стрелками
             "check" -> openWin("check")
             "clock" -> openWin("clock")
-            "osd" -> model.cycleOsd(1)
-            "theme" -> {}
+            "osd", "frame", "accent" -> {}
             "help" -> showHelp = true
         }
     }
@@ -320,6 +318,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                     "period" -> periodCycle(-1)
                                     "autostart" -> model.toggleAutoStart()
                                     "osd" -> model.cycleOsd(-1)
+                                    "frame" -> model.cycleFrame(-1)
+                                    "accent" -> model.cycleAccent(-1)
                                     else -> inRail = true
                                 }
                             }
@@ -333,6 +333,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                     "period" -> periodCycle(1)
                                     "autostart" -> model.toggleAutoStart()
                                     "osd" -> model.cycleOsd(1)
+                                    "frame" -> model.cycleFrame(1)
+                                    "accent" -> model.cycleAccent(1)
                                     else -> {}
                                 }
                             }
@@ -482,10 +484,18 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                             Spacer(Modifier.height(8.dp))
                             SettingCard(
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[2]),
-                                title = "Тема оформления",
-                                hint = "стиль гида и плеера",
+                                title = "Формат кадра",
+                                hint = "как видео вписывается в экран",
                                 focused = !inRail && row == 2,
-                                trailing = "Тёмная",
+                                trailing = "◄ " + FRAME_MODES.getOrElse(model.frameMode) { FRAME_MODES[0] } + " ►",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[3]),
+                                title = "Цветовой акцент",
+                                hint = "подсветка выбранного, рамки, полосы гида",
+                                focused = !inRail && row == 3,
+                                trailing = "◄ " + ACCENTS.getOrElse(model.accentIdx) { ACCENTS[0] }.name + " ►",
                             )
                         }
                         else -> {

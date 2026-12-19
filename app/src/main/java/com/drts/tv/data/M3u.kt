@@ -66,7 +66,9 @@ object M3u {
                 pending = null
             }
         }
-        val epg = header["url-tvg"]?.split(',')?.firstOrNull()?.trim().orEmpty()
+        // Провайдеры называют атрибут по-разному.
+        val epg = (header["url-tvg"] ?: header["x-tvg-url"] ?: header["tvg-url"] ?: header["epg-url"] ?: "")
+            .split(',')?.firstOrNull()?.trim().orEmpty()
         return ParsedPlaylist(channels = channels, epgUrl = epg, header = header)
     }
 }

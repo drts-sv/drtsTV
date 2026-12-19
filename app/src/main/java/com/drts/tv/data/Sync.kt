@@ -19,6 +19,10 @@ object Sync {
                 else -> M3u.parse(Net.getText(pl.url, 60000))
             }
             if (parsed.channels.isEmpty()) error("В плейлисте нет каналов")
+            android.util.Log.i(
+                "drtsTV",
+                "sync parse: kind=${pl.kind} channels=${parsed.channels.size} epgOwn='${parsed.epgUrl}' headerKeys=${parsed.header.keys}"
+            )
 
             onStage("Сохранение ${parsed.channels.size} каналов…")
             val count = db.replaceChannels(pl.id, parsed.channels)

@@ -34,7 +34,11 @@ import kotlinx.coroutines.withContext
 
 /** Прозрачность OSD: множитель фона плашек (1 — непрозрачный). */
 val OSD_ALPHAS = listOf(1f, 0.9f, 0.8f, 0.7f, 0.6f, 0.5f, 0.35f)
-fun osdPercent(v: Float): String = "${Math.round(v * 100)} %"
+/** Показываем ПРОЗРАЧНОСТЬ: 0 % — плашка плотная, больше — прозрачнее. */
+fun osdPercent(v: Float): String = "${Math.round((1f - v) * 100)} %"
+
+/** Формат кадра плеера: как вписывать видео в экран. */
+val FRAME_MODES = listOf("Вписать (16:9)", "Заполнить", "Обрезать")
 
 /** Варианты часов на экране воспроизведения. */
 val CLOCK_MODES = listOf("выкл", "вкл", "на фоне", "без фона (белые в обводке)")
@@ -133,8 +137,11 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         val pl = active ?: return ""
         return epgUrlFor(pl)
     }
-    /** Свой адрес EPG из плейлиста (url-tvg), без подмены выбранным источником. */
-    fun epgPlaylistUrlShown(): String = (active?.epgPlaylistUrl ?: "").ifBlank { "" }
+    /** Свой адрес EPG из плейлиста (url-tvg); если ещё не перечитан — берём рабочий адрес. */
+    fun epgPlaylistUrlShown(): String {
+        val pl = active ?: return ""
+        return pl.epgPlaylistUrl.ifBlank { pl.epgUrl }
+    }
     /** Заголовок выбранного источника для настроек. */
     fun epgSourceTitle(): String {
         if (epgSource == "custom") return epgCustom.ifBlank { "свой источник" }
@@ -150,6 +157,22 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     fun cycleOsd(dir: Int) {
         val i = OSD_ALPHAS.indexOfFirst { kotlin.math.abs(it - osdAlpha) < 0.02f }.let { if (it < 0) 0 else it }
         applyOsdAlpha(OSD_ALPHAS[((i + dir) % OSD_ALPHAS.size + OSD_ALPHAS.size) % OSD_ALPHAS.size])
+    }
+
+    /** Акцентный цвет интерфейса (см. ACCENTS). */
+    var accentIdx by mutableIntStateOf(prefs.getInt("accent_idx", 0).coerceIn(0, ACCENTS.size - 1)); private set
+    fun applyAccent(i: Int) {
+        accentIdx = ((i % ACCENTS.size) + ACCENTS.size) % ACCENTS.size
+        com.drts.tv.C.setAccent(ACCENTS[accentIdx].color)
+        prefs.edit().putInt("accent_idx", accentIdx).apply()
+    }
+    fun cycleAccent(dir: Int) = applyAccent(accentIdx + dir)
+
+    /** Формат кадра плеера (см. FRAME_MODES). */
+    var frameMode by mutableIntStateOf(prefs.getInt("frame_mode", 0).coerceIn(0, FRAME_MODES.size - 1)); private set
+    fun cycleFrame(dir: Int) {
+        frameMode = ((frameMode + dir) % FRAME_MODES.size + FRAME_MODES.size) % FRAME_MODES.size
+        prefs.edit().putInt("frame_mode", frameMode).apply()
     }
 
     // Плеер живёт всё время работы приложения: при выходе в гид звук текущего канала продолжает играть.
@@ -234,6 +257,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     private var histPos = -1
 
     init {
+        com.drts.tv.C.setAccent(ACCENTS[accentIdx].color)
         val s = prefs.getString("history", "") ?: ""
         if (s.isNotBlank()) histNames = s.split("\n").filter { it.isNotBlank() }.distinct().take(HIST_MAX)
     }

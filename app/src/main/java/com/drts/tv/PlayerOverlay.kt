@@ -793,11 +793,16 @@ fun PlayerOverlay(
                 false
             }
     ) {
+        val frameMode = model.frameMode
         AndroidView(
             factory = { c ->
                 PlayerView(c).apply {
                     useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    resizeMode = when (frameMode) {
+                        1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                        2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
                     // не перехватываем фокус и клавиши: пульт должен доходить до Compose-обработчика
                     isFocusable = false
@@ -808,7 +813,14 @@ fun PlayerOverlay(
                     )
                 }
             },
-            update = { view -> view.player = player },
+            update = { view ->
+                view.player = player
+                view.resizeMode = when (frameMode) {
+                    1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+            },
             onRelease = { view -> view.player = null },
             modifier = Modifier.fillMaxSize()
         )
