@@ -463,6 +463,20 @@ fun PlayerOverlay(
     // Фокус возвращается к плееру, когда закрываются окна поверх него.
     LaunchedEffect(active) { if (active) focus.requestFocus() }
 
+    // Авто-повтор: пока на экране ошибка потока, каждые 10 секунд пробуем загрузить канал заново,
+    // чтобы он сам ожил, когда сервер провайдера поднимется.
+    LaunchedEffect(error, channel.id, archiveProg?.start) {
+        if (error == null) return@LaunchedEffect
+        while (true) {
+            delay(10_000)
+            android.util.Log.d("drtsTV", "auto-retry ${channel.name}")
+            val osdWas = osd
+            load(channel, archiveProg, note = false)
+            osd = osdWas
+            delay(500)
+        }
+    }
+
     // Короткий BACK: закрываем окна поверх плеера (описание → список → OSD), сам плеер остаётся.
     DisposableEffect(Unit) {
         val token = BackHub.push {
@@ -990,7 +1004,7 @@ fun PlayerOverlay(
                             }
                         } else {
                             Text(
-                                if (error != null) error!! + "  ·  OK — повторить" else "Загрузка потока…",
+                                if (error != null) error!! + "  ·  OK — повторить · автоповтор 10 с" else "Загрузка потока…",
                                 color = if (error != null) Color(0xFFFF6B6B) else C.Text2,
                                 fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
                             )
@@ -1005,7 +1019,7 @@ fun PlayerOverlay(
         } else if (!osd && !menusOpen && error != null) {
             Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.TopCenter) {
                 Text(
-                    error!! + "  ·  OK — повторить",
+                    error!! + "  ·  OK — повторить  ·  автоповтор каждые 10 с",
                     color = Color(0xFFFF6B6B), fontSize = 15.sp,
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
