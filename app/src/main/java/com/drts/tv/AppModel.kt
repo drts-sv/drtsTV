@@ -18,7 +18,14 @@ import com.drts.tv.data.Xtream
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -41,6 +48,20 @@ val EPG_SOURCES = listOf(
 
 /** Состояние приложения: плейлисты, группы, каналы, синхронизация. */
 private const val HIST_MAX = 5
+
+/** Источники: HLS-плейлист для .m3u8, прогрессивный поток для остального. */
+private class StreamSourceFactory(
+    private val hls: HlsMediaSource.Factory,
+    private val progressive: ProgressiveMediaSource.Factory,
+) : MediaSource.Factory {
+    override fun setDrmSessionManagerProvider(p: DrmSessionManagerProvider): MediaSource.Factory = this
+    override fun setLoadErrorHandlingPolicy(p: LoadErrorHandlingPolicy): MediaSource.Factory = this
+    override fun getSupportedTypes(): IntArray = intArrayOf(C.CONTENT_TYPE_OTHER)
+    override fun createMediaSource(item: MediaItem): MediaSource =
+        if (item.localConfiguration?.uri?.toString()?.contains(".m3u8", ignoreCase = true) == true)
+            hls.createMediaSource(item)
+        else progressive.createMediaSource(item)
+}
 
 class AppModel(private val app: Context, private val scope: CoroutineScope) {
     val db = Db(app)
@@ -109,18 +130,46 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
 
     // Плеер живёт всё время работы приложения: при выходе в гид звук текущего канала продолжает играть.
     private var exo: ExoPlayer? = null
+    private var httpFactory: DefaultHttpDataSource.Factory? = null
+
+    // Провайдер (ilook) раздаёт сегменты через несколько edge-хостов и выбирает хост по User-Agent:
+    // с одним UA можно попасть на недоступный узел. Поэтому UA потока переключаемый.
+    private val STREAM_UAS = listOf(
+        "drtsTV/1.0",
+        "ExoPlayerLib/1.5.1",
+        "Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+        "okhttp/4.12.0",
+    )
+    var streamUaIdx by mutableStateOf(prefs.getInt("stream_ua_idx", 0)); private set
+    fun streamUa(): String = STREAM_UAS[streamUaIdx.coerceIn(0, STREAM_UAS.size - 1)]
+    /** Следующий UA потока (сохраняется): другой UA — другой edge-хост у провайдера. */
+    fun cycleStreamUa(): String {
+        streamUaIdx = (streamUaIdx + 1) % STREAM_UAS.size
+        prefs.edit().putInt("stream_ua_idx", streamUaIdx).apply()
+        httpFactory?.setUserAgent(streamUa())
+        return streamUa()
+    }
+
     fun ensurePlayer(): ExoPlayer {
         exo?.let { return it }
         val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(Net.UA)
+            .setUserAgent(streamUa())
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15000)
-            .setReadTimeoutMs(15000)
+            .setConnectTimeoutMs(4000)
+            .setReadTimeoutMs(12000)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15000, 45000, 1500, 3000)
             .build()
+        httpFactory = http
+        // быстрый отказ при недоступном хосте (по умолчанию 3 попытки подряд по таймауту):
+        // переподключение делает авто-повтор в плеере, меняя User-Agent
+        val policy = DefaultLoadErrorHandlingPolicy(1)
+        val sources = StreamSourceFactory(
+            HlsMediaSource.Factory(http).setLoadErrorHandlingPolicy(policy),
+            ProgressiveMediaSource.Factory(http).setLoadErrorHandlingPolicy(policy),
+        )
         val p = ExoPlayer.Builder(app)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+            .setMediaSourceFactory(sources)
             .setLoadControl(loadControl)
             .build()
         exo = p

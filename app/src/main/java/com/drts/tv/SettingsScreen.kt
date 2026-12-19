@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -37,7 +39,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -65,7 +69,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
         "Помощь" to "кнопки пульта",
     )
     val rows: List<String> = when (section) {
-        0 -> listOf("pl", "add", "epg", "period", "autostart")
+        0 -> listOf("pl", "add", "epg", "period", "autostart", "check")
         1 -> listOf("clock", "theme")
         else -> listOf("help")
     }
@@ -83,6 +87,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
             "epg" -> if (sub == 1) model.refreshEpg() else win = "epg"
             "period" -> periodCycle(1)
             "autostart" -> model.toggleAutoStart()
+            "check" -> win = "check"
             "clock" -> model.cycleClock(1)
             "theme" -> {}
             "help" -> showHelp = true
@@ -259,6 +264,16 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                 focused = !inRail && row == 4,
                                 trailing = if (model.autoStartLast) "вкл" else "выкл",
                             )
+
+                            Spacer(Modifier.height(16.dp))
+                            GroupTitle("Каналы")
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                title = "Проверка каналов",
+                                hint = "пройти по всем каналам и найти нерабочие (поток + первый сегмент)",
+                                focused = !inRail && row == 5,
+                                trailing = "OK",
+                            )
                         }
                         1 -> {
                             GroupTitle("Экран")
@@ -314,6 +329,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                 onClose = { win = null },
             )
             "epg_custom" -> EpgCustomWindow(model, onClose = { win = "epg" })
+            "check" -> CheckWindow(model, onClose = { win = null })
         }
         if (showHelp) RemoteHelpOverlay()
     }
@@ -586,6 +602,106 @@ private fun EpgCustomWindow(model: AppModel, onClose: () -> Unit) {
     }
 }
 
+/** Окно: проверка каналов — прогон потоков (плейлист + первый сегмент), список нерабочих. */
+@Composable
+private fun CheckWindow(model: AppModel, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var running by remember { mutableStateOf(false) }
+    var started by remember { mutableStateOf(false) }
+    var done by remember { mutableIntStateOf(0) }
+    var total by remember { mutableIntStateOf(0) }
+    var okN by remember { mutableIntStateOf(0) }
+    var bad by remember { mutableStateOf<List<ChannelCheck.Bad>>(emptyList()) }
+    var job by remember { mutableStateOf<Job?>(null) }
+    val startFr = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(150)
+        try { startFr.requestFocus() } catch (_: Exception) {}
+    }
+    DisposableEffect(Unit) { onDispose { job?.cancel() } }
+
+    fun start() {
+        if (running) return
+        val list = model.channels
+        if (list.isEmpty()) return
+        started = true; running = true; done = 0; okN = 0; bad = emptyList(); total = list.size
+        val ua = model.streamUa()
+        job = scope.launch {
+            try {
+                ChannelCheck.run(list, ua) { d, t, o, b -> done = d; total = t; okN = o; bad = b }
+            } finally {
+                running = false
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier
+                .width(1040.dp)
+                .heightIn(max = 680.dp)
+                .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                .padding(horizontal = 26.dp, vertical = 20.dp)
+        ) {
+            Text("Проверка каналов", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                when {
+                    !started -> "Каждый канал: запрос плейлиста и первого сегмента (16 потоков, таймаут 5 с). " +
+                        "Всего каналов: ${model.channels.size}. UA: ${model.streamUa()}"
+                    running -> "Проверено $done из $total · работают $okN · не отвечают ${bad.size}"
+                    else -> "Готово: проверено $total · работают $okN · не отвечают ${bad.size}"
+                },
+                color = C.Text2, fontSize = 13.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(C.Panel)) {
+                val frac = if (total > 0) done.toFloat() / total else 0f
+                Box(Modifier.fillMaxWidth(frac.coerceIn(0f, 1f)).fillMaxHeight().background(C.Accent))
+            }
+            Spacer(Modifier.height(12.dp))
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    bad.isNotEmpty() -> LazyColumn(Modifier.fillMaxSize()) {
+                        items(bad) { b ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    b.name, color = C.Text, fontSize = 15.sp,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(b.reason, color = Color(0xFFFF9B9B), fontSize = 13.sp)
+                            }
+                        }
+                    }
+                    running -> Text("Ищем нерабочие каналы…", color = C.Text2, fontSize = 14.sp)
+                    started -> Text("Все каналы отвечают", color = Color(0xFF7BE08C), fontSize = 14.sp)
+                    else -> Text("Нажмите «Начать проверку»", color = C.Text2, fontSize = 14.sp)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                WinButton(
+                    text = when { running -> "Остановить"; started -> "Повторить"; else -> "Начать проверку" },
+                    primary = true,
+                    focusRequester = startFr,
+                ) {
+                    if (running) { job?.cancel(); running = false } else start()
+                }
+                Spacer(Modifier.width(10.dp))
+                WinButton("Закрыть") { onClose() }
+                Spacer(Modifier.width(14.dp))
+                Text("BACK — закрыть (идёт в фоне, пока окно открыто)", color = C.Text2.copy(alpha = 0.7f), fontSize = 12.sp)
+            }
+        }
+    }
+}
+
 /** Строка окна: фокусируется и активируется пультом сама (clickable = фокус + OK). */
 @Composable
 private fun WinRow(
@@ -639,10 +755,16 @@ private fun WinRow(
 }
 
 @Composable
-private fun WinButton(text: String, primary: Boolean = false, onClick: () -> Unit) {
+private fun WinButton(
+    text: String,
+    primary: Boolean = false,
+    focusRequester: FocusRequester? = null,
+    onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
     Box(
         Modifier
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .clip(RoundedCornerShape(10.dp))
             .background(if (primary) C.Accent else C.Panel)
             .then(if (focused) Modifier.border(2.dp, if (primary) Color.White else C.Accent, RoundedCornerShape(10.dp)) else Modifier)

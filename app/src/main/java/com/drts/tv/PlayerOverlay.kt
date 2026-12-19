@@ -87,12 +87,21 @@ private fun candidates(model: AppModel, ch: Channel, prog: Program?): List<Strin
         val a = Archive.urls(pl, ch, prog)
         if (a.isNotEmpty()) return a
     }
-    val out = linkedSetOf(ch.streamUrl)
-    if (ch.streamUrl.contains(".m3u8")) out += ch.streamUrl.replace(".m3u8", ".ts")
-    return out.toList()
+    // Второй вариант ссылки (.ts вместо .m3u8) пробовать не стоит: провайдер отдаёт его только
+    // для отдельных источников, а у остальных он даёт 404/нечитаемый поток и лишние 1-2 с ожидания.
+    return listOf(ch.streamUrl)
 }
 
 /** Понятный текст ошибки потока вместо кода ExoPlayer. */
+/** Ошибка сетевого уровня (хост не отвечает/таймаут/обрыв) — повод сменить User-Agent потока. */
+internal fun isNetError(e: PlaybackException): Boolean = when (e.errorCode) {
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+    PlaybackException.ERROR_CODE_TIMEOUT,
+    PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> true
+    else -> false
+}
+
 internal fun friendlyStreamError(e: PlaybackException): String {
     val http = (e.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
     return when (e.errorCode) {
@@ -147,6 +156,8 @@ fun PlayerOverlay(
     var urls by remember { mutableStateOf<List<String>>(emptyList()) }
     var urlIdx by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
+    var errorNet by remember { mutableStateOf(false) }   // ошибка сетевого уровня — сменить UA при повторе
+    var retryN by remember { mutableIntStateOf(0) }
     var buffering by remember { mutableStateOf(true) }
     var archPos by remember { mutableLongStateOf(0L) }
     var archWin by remember { mutableLongStateOf(0L) }
@@ -262,6 +273,7 @@ fun PlayerOverlay(
     fun load(ch: Channel, prog: Program?, note: Boolean = true) {
         archJob?.cancel()
         seekJob?.cancel()
+        if (ch.id != channel.id) { retryN = 0; errorNet = false }
         channel = ch
         archiveProg = prog
         seekOpen = false
@@ -430,6 +442,7 @@ fun PlayerOverlay(
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_READY) { retryN = 0; errorNet = false }
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playingNow = isPlaying
@@ -446,6 +459,7 @@ fun PlayerOverlay(
                 } else {
                     buffering = false
                     android.util.Log.w("drtsTV", "player error ${e.errorCodeName}: ${e.message}")
+                    errorNet = isNetError(e)
                     error = friendlyStreamError(e)
                 }
             }
@@ -465,18 +479,19 @@ fun PlayerOverlay(
     // Фокус возвращается к плееру, когда закрываются окна поверх него.
     LaunchedEffect(active) { if (active) focus.requestFocus() }
 
-    // Авто-повтор: пока на экране ошибка потока, каждые 10 секунд пробуем загрузить канал заново,
-    // чтобы он сам ожил, когда сервер провайдера поднимется.
-    LaunchedEffect(error, channel.id, archiveProg?.start) {
+    // Авто-повтор: при ошибке потока пробуем снова (2 → 3 → 5 → 8 с). Если ошибка сетевая —
+    // меняем User-Agent потока: провайдер выбирает edge-хост по UA, и один UA может попасть
+    // на недоступный узел. Счётчик сбрасывается при успешном старте воспроизведения.
+    LaunchedEffect(error, channel.id, archiveProg?.start, retryN) {
         if (error == null) return@LaunchedEffect
-        while (true) {
-            delay(10_000)
-            android.util.Log.d("drtsTV", "auto-retry ${channel.name}")
-            val osdWas = osd
-            load(channel, archiveProg, note = false)
-            osd = osdWas
-            delay(500)
-        }
+        val d = when (retryN) { 0 -> 2_000L; 1 -> 3_000L; 2 -> 5_000L; else -> 8_000L }
+        delay(d)
+        val ua = if (errorNet) model.cycleStreamUa() else null
+        android.util.Log.d("drtsTV", "auto-retry ${channel.name} n=$retryN ua=$ua")
+        val osdWas = osd
+        retryN += 1
+        load(channel, archiveProg, note = false)
+        osd = osdWas
     }
 
     // Короткий BACK: закрываем окна поверх плеера (описание → список → OSD), сам плеер остаётся.
