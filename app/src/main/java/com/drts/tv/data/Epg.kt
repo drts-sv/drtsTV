@@ -138,6 +138,7 @@ object Epg {
         onProgress: (Int) -> Unit = {},
         totalBytes: Long = 0,
         onPercent: (Int) -> Unit = {},
+        insert: (List<Program>) -> Unit = { db.insertPrograms(it) },
     ): Result {
         val src: java.io.InputStream = if (totalBytes > 0) PercentStream(ins, totalBytes, onPercent) else ins
         val parser = Xml.newPullParser()
@@ -169,7 +170,7 @@ object Epg {
 
         fun flush() {
             if (batch.size >= 2000) {
-                db.insertPrograms(batch); total += batch.size; batch.clear(); onProgress(total)
+                insert(batch); total += batch.size; batch.clear(); onProgress(total)
             }
         }
 
@@ -234,7 +235,7 @@ object Epg {
             }
             event = parser.next()
         }
-        if (batch.isNotEmpty()) { db.insertPrograms(batch); total += batch.size; onProgress(total) }
+        if (batch.isNotEmpty()) { insert(batch); total += batch.size; onProgress(total) }
         if (icons.isNotEmpty()) {
             try { db.fillLogos(icons) } catch (e: Exception) { android.util.Log.w("drtsTV", "logos: ${e.message}") }
         }

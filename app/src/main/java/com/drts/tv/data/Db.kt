@@ -71,6 +71,7 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // Первая версия схемы; при смене схемы данные пересоздаются (перекачать плейлист недолго).
+        db.execSQL("DROP TABLE IF EXISTS programs_new")
         db.execSQL("DROP TABLE IF EXISTS programs")
         db.execSQL("DROP TABLE IF EXISTS channels")
         db.execSQL("DROP TABLE IF EXISTS groups")
@@ -330,6 +331,39 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         )
     }
 
+    /**
+     * Черновая таблица телепрограммы: новая программа пишется сюда, пока старая ещё в programs.
+     * Транзакция на весь разбор XMLTV не нужна — иначе все чтения программ ждут блокировку.
+     */
+    fun createProgramsStaging() {
+        val db = writableDatabase
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS programs_new(channel_id INTEGER NOT NULL, start_utc INTEGER NOT NULL, " +
+                "end_utc INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', desc TEXT NOT NULL DEFAULT '')"
+        )
+        db.delete("programs_new", null, null)
+    }
+
+    /** Атомарно заменяет старую программу новой из programs_new. */
+    fun swapPrograms(playlistId: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(
+                "programs", "channel_id IN (SELECT id FROM channels WHERE playlist_id=?)",
+                arrayOf(playlistId.toString())
+            )
+            db.execSQL(
+                "INSERT INTO programs(channel_id, start_utc, end_utc, title, desc) " +
+                    "SELECT channel_id, start_utc, end_utc, title, desc FROM programs_new"
+            )
+            db.delete("programs_new", null, null)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     /** Программы для списка каналов в окне [from, to). */
     fun programsFor(channelIds: List<Long>, from: Long, to: Long): Map<Long, List<Program>> {
         val out = HashMap<Long, MutableList<Program>>()
@@ -382,12 +416,12 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         return out
     }
 
-    fun insertPrograms(rows: List<Program>) {
+    fun insertPrograms(rows: List<Program>, table: String = "programs") {
         val db = writableDatabase
         db.beginTransaction()
         try {
             val st = db.compileStatement(
-                "INSERT INTO programs(channel_id, start_utc, end_utc, title, desc) VALUES(?,?,?,?,?)"
+                "INSERT INTO $table(channel_id, start_utc, end_utc, title, desc) VALUES(?,?,?,?,?)"
             )
             rows.forEach { p ->
                 st.clearBindings()

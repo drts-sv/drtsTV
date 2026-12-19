@@ -140,14 +140,11 @@ fun TvApp() {
             }
         }
 
-        if (adding && model.syncStage != null) {
-            // идёт первичная загрузка — оверлей поверх формы
+        if (model.syncStage != null) {
+            // идёт загрузка/синхронизация — оверлей поверх всего (и поверх формы добавления плейлиста)
             SyncOverlay(model.syncStage ?: "")
         }
 
-        if (!adding && model.syncStage != null) {
-            SyncOverlay(model.syncStage ?: "")
-        }
 
         // Индикатор обновления телепрограммы: «Обновление телепрограммы…» → сворачивается в иконку с кольцом
         EpgUpdateBadge(active = model.epgStage != null, percent = model.epgPercent, archiveActive = model.archiveActive)

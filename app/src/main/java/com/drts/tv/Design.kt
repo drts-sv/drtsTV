@@ -60,11 +60,15 @@ fun hourFloor(ms: Long): Long {
 
 /** Кэш логотипов каналов: грузим в фоне, режем до нужного размера. */
 object Logos {
-    private val cache = object : LruCache<String, ImageBitmap>(160) {}
+    // Лимит в байтах (ARGB_8888), а не в записях: 96×96×4 ≈ 36 КБ → до ~340 логотипов.
+    // get() идёт с Main, put() — с IO, поэтому доступ строго под synchronized(cache).
+    private val cache = object : LruCache<String, ImageBitmap>(12 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
+    }
 
     suspend fun load(url: String): ImageBitmap? {
         if (url.isBlank()) return null
-        cache.get(url)?.let { return it }
+        synchronized(cache) { cache.get(url) }?.let { return it }
         return withContext(Dispatchers.IO) {
             try {
                 Net.open(url, 12000).use { ins ->
@@ -72,7 +76,7 @@ object Logos {
                     val bmp: Bitmap = BitmapFactory.decodeStream(ins, null, opts) ?: return@withContext null
                     val scaled = Bitmap.createScaledBitmap(bmp, 96, 96, true)
                     val ib = scaled.asImageBitmap()
-                    cache.put(url, ib)
+                    synchronized(cache) { cache.put(url, ib) }
                     ib
                 }
             } catch (e: Exception) {

@@ -59,10 +59,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.drts.tv.data.Archive
@@ -357,12 +354,13 @@ fun PlayerOverlay(
         if (p == null) {
             val cp = curProg ?: return
             if (deltaMs > 0) return
+            val liveOff = (nowMs - cp.start).coerceAtLeast(0L)
+            // проверку — до перевода состояния в «архив»: иначе значок АРХИВ и пауза в архиве при живом потоке
+            if (liveOff < 75_000L) return // передача только началась — архив ещё не отдаётся
             p = cp
             archiveProg = cp
             archDur = (cp.end - cp.start).coerceAtLeast(1L)
             archWin = 0L; archWinEnd = 0L; archOpenAt = 0L
-            val liveOff = (nowMs - cp.start).coerceAtLeast(0L)
-            if (liveOff < 75_000L) return // передача только началась — архив ещё не отдаётся
             val targetLive = (liveOff - 70_000L).coerceAtLeast(0L)
             val tgt = cp.start + targetLive
             seekOpen = true; osd = true; osdTick += 1
@@ -1113,7 +1111,7 @@ private fun PlayerOsdPanel(
                         }
                     } else {
                         Text(
-                            if (error != null) error!! + "  ·  OK — повторить · автоповтор 10 с" else "Загрузка потока…",
+                            if (error != null) error!! + "  ·  OK — повторить · автоповтор 2–8 с" else "Загрузка потока…",
                             color = if (error != null) Color(0xFFFF6B6B) else C.Text2,
                             fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
                         )
@@ -1128,7 +1126,7 @@ private fun PlayerOsdPanel(
     } else if (showErrorBanner) {
         Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.TopCenter) {
             Text(
-                error!! + "  ·  OK — повторить  ·  автоповтор каждые 10 с",
+                error!! + "  ·  OK — повторить  ·  автоповтор 2–8 с",
                 color = Color(0xFFFF6B6B), fontSize = 15.sp,
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))

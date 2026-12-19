@@ -11,40 +11,43 @@ object Sync {
 
     fun sync(ctx: android.content.Context, pl: Playlist, onStage: (String) -> Unit = {}): Stats {
         val db = Db(ctx)
-        Net.bindVpn(ctx)
-        onStage("Загрузка плейлиста…")
-        val parsed = when (pl.kind) {
-            "XTREAM" -> Xtream.parse(pl.host, pl.user, pl.pass)
-            else -> M3u.parse(Net.getText(pl.url, 60000))
-        }
-        if (parsed.channels.isEmpty()) error("В плейлисте нет каналов")
-
-        onStage("Сохранение ${parsed.channels.size} каналов…")
-        val count = db.replaceChannels(pl.id, parsed.channels)
-        val groups = db.groups(pl.id).size
-
-        // EPG-ссылку уточняем автоматически, если владелец не задал свою.
-        var epgUrl = pl.epgUrl.trim()
-        if (epgUrl.isEmpty()) {
-            epgUrl = if (pl.kind == "XTREAM") Xtream.epgUrl(pl.host, pl.user, pl.pass) else parsed.epgUrl
-        }
-        db.updatePlaylist(pl.copy(epgUrl = epgUrl, updatedAt = System.currentTimeMillis()))
-
-        var programs = 0
-        var epgError: String? = null
-        if (epgUrl.isNotBlank()) {
-            try {
-                programs = fetchEpg(ctx, epgUrl, pl.id, db, onStage)
-            } catch (e: Exception) {
-                epgError = e.message ?: e.javaClass.simpleName
-                android.util.Log.w("drtsTV", "epg error: ${e.javaClass.simpleName}: ${e.message}")
+        try {
+            Net.bindVpn(ctx)
+            onStage("Загрузка плейлиста…")
+            val parsed = when (pl.kind) {
+                "XTREAM" -> Xtream.parse(pl.host, pl.user, pl.pass)
+                else -> M3u.parse(Net.getText(pl.url, 60000))
             }
+            if (parsed.channels.isEmpty()) error("В плейлисте нет каналов")
+
+            onStage("Сохранение ${parsed.channels.size} каналов…")
+            val count = db.replaceChannels(pl.id, parsed.channels)
+            val groups = db.groups(pl.id).size
+
+            // EPG-ссылку уточняем автоматически, если владелец не задал свою.
+            var epgUrl = pl.epgUrl.trim()
+            if (epgUrl.isEmpty()) {
+                epgUrl = if (pl.kind == "XTREAM") Xtream.epgUrl(pl.host, pl.user, pl.pass) else parsed.epgUrl
+            }
+            db.updatePlaylist(pl.copy(epgUrl = epgUrl, updatedAt = System.currentTimeMillis()))
+
+            var programs = 0
+            var epgError: String? = null
+            if (epgUrl.isNotBlank()) {
+                try {
+                    programs = fetchEpg(ctx, epgUrl, pl.id, db, onStage)
+                } catch (e: Exception) {
+                    epgError = e.message ?: e.javaClass.simpleName
+                    android.util.Log.w("drtsTV", "epg error: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+            return Stats(channels = count, groups = groups, programs = programs, epgError = epgError)
+        } finally {
+            db.close()
         }
-        db.close()
-        return Stats(channels = count, groups = groups, programs = programs, epgError = epgError)
     }
 
-    /** Скачивает XMLTV в tmp, затем заменяет телепрограмму. Процент готовности — в onStage. */
+    /** Скачивает XMLTV в tmp, затем атомарно заменяет телепрограмму. Процент готовности — в onStage. */
     private fun fetchEpg(
         ctx: android.content.Context,
         epgUrl: String,
@@ -54,14 +57,24 @@ object Sync {
     ): Int {
         onStage("Телепрограмма: загрузка…")
         val tmp = java.io.File(ctx.cacheDir, "epg_download.tmp")
-        Net.open(epgUrl, 120000).use { ins -> tmp.outputStream().use { out -> ins.copyTo(out) } }
-        val total = tmp.length()
-        db.clearPrograms(playlistId)
-        val keys = db.channelKeys(playlistId)
-        tmp.inputStream().use { ins ->
-            val r = Epg.loadInto(ins, keys, db, totalBytes = total, onPercent = { p -> onStage("Телепрограмма: $p%") })
-            tmp.delete()
+        try {
+            Net.open(epgUrl, 120000).use { ins -> tmp.outputStream().use { out -> ins.copyTo(out) } }
+            val total = tmp.length()
+            // Новая программа пишется в черновую таблицу: если разбор упадёт, старая останется целой.
+            db.createProgramsStaging()
+            val keys = db.channelKeys(playlistId)
+            val r = tmp.inputStream().use { ins ->
+                Epg.loadInto(
+                    ins, keys, db,
+                    totalBytes = total,
+                    onPercent = { p -> onStage("Телепрограмма: $p%") },
+                    insert = { rows -> db.insertPrograms(rows, "programs_new") },
+                )
+            }
+            db.swapPrograms(playlistId)
             return r.programs
+        } finally {
+            tmp.delete()
         }
     }
 
