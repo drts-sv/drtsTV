@@ -81,27 +81,26 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
         if (a.isNotEmpty()) { url = a; localError = null }
     }
 
-    // Файл: SAF → копируем в приватную папку → загружаем как file://
-    val filePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            try {
-                val name = (ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }) ?: "playlist.m3u8"
-                val dst = java.io.File(ctx.filesDir, "playlists").apply { mkdirs() }
-                    .resolve(java.io.File(name).name.ifBlank { "playlist.m3u8" })
-                ctx.contentResolver.openInputStream(uri)?.use { ins ->
-                    dst.outputStream().use { out -> ins.copyTo(out) }
-                }
-                fileNote = name
-                localError = null
-                focusManager.clearFocus()
-                model.addM3u("file://" + dst.absolutePath, epg.trim())
-            } catch (e: Exception) {
-                localError = "Не удалось прочитать файл: ${e.message ?: e.javaClass.simpleName}"
-            }
+    // Файл: свой браузер (SAF на ТВ — заглушка) → копируем в приватную папку → загружаем как file://
+    var picking by remember { mutableStateOf(false) }
+    fun useFile(src: java.io.File) {
+        try {
+            val dst = java.io.File(ctx.filesDir, "playlists").apply { mkdirs() }
+                .resolve(src.name.ifBlank { "playlist.m3u8" })
+            src.inputStream().use { ins -> dst.outputStream().use { out -> ins.copyTo(out) } }
+            fileNote = src.name
+            localError = null
+            picking = false
+            focusManager.clearFocus()
+            model.addM3u("file://" + dst.absolutePath, epg.trim())
+        } catch (e: Exception) {
+            picking = false
+            localError = "Не удалось прочитать файл: ${e.message ?: e.javaClass.simpleName}"
         }
+    }
+    if (picking) {
+        FilePickerScreen(onPick = { f -> useFile(f) }, onCancel = { picking = false })
+        return
     }
 
     val syncing = model.syncStage != null
@@ -149,7 +148,7 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                         text = "Выбрать файл .m3u / .m3u8…",
                         primary = true, focusRequester = firstField,
                         enabled = !syncing,
-                        onClick = { filePicker.launch(arrayOf("*/*")) }
+                        onClick = { picking = true }
                     )
                     if (fileNote.isNotEmpty()) {
                         Spacer(Modifier.width(16.dp))

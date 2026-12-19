@@ -882,7 +882,7 @@ fun PlayerOverlay(
         if (histOpen && histItems.isNotEmpty()) {
             val itemH = 88.dp
             Box(
-                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f)),
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f * model.osdAlpha)),
                 contentAlignment = Alignment.Center
             ) {
                 Box(Modifier.height(itemH * 5), contentAlignment = Alignment.TopCenter) {
@@ -895,7 +895,7 @@ fun PlayerOverlay(
                             Row(
                                 Modifier.width(460.dp).height(itemH - 8.dp)
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(if (sel) C.Accent.copy(alpha = 0.94f) else C.Panel.copy(alpha = 0.72f))
+                                    .background(if (sel) C.Accent.copy(alpha = 0.94f) else C.Panel.copy(alpha = 0.72f * model.osdAlpha))
                                     .border(1.dp, if (sel) Color.Transparent else C.Border, RoundedCornerShape(16.dp))
                                     .padding(horizontal = 18.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -947,6 +947,7 @@ fun PlayerOverlay(
             error = error,
             show = osd && !menusOpen && !seekOpen,
             showErrorBanner = !osd && !menusOpen && error != null,
+            osdA = model.osdAlpha,
         )
 
         // ---------- плашка перемотки (▲ в плашке инфо; держится до BACK) ----------
@@ -959,6 +960,7 @@ fun PlayerOverlay(
                 archPos = archPos,
                 archDur = archDur,
                 playingNow = playingNow,
+                osdA = model.osdAlpha,
             )
         }
 
@@ -978,6 +980,7 @@ fun PlayerOverlay(
                 groupEntries = groupEntries,
                 listState = listState,
                 groupState = groupState,
+                osdA = model.osdAlpha,
             )
         }
 
@@ -989,7 +992,7 @@ fun PlayerOverlay(
                         .padding(end = 22.dp, bottom = 18.dp)
                         .size(38.dp)
                         .clip(RoundedCornerShape(11.dp))
-                        .background(Color(0xFF101A26).copy(alpha = 0.43f))
+                        .background(Color(0xFF101A26).copy(alpha = 0.43f * model.osdAlpha))
                         .border(1.dp, Color(0xFF3EA6FF).copy(alpha = 0.25f), RoundedCornerShape(11.dp)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1006,7 +1009,7 @@ fun PlayerOverlay(
                     modifier = Modifier
                         .padding(top = 16.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(C.Panel)
+                        .background(C.Panel.copy(alpha = model.osdAlpha))
                         .padding(horizontal = 24.dp, vertical = 4.dp)
                 )
             }
@@ -1026,6 +1029,7 @@ private fun PlayerOsdPanel(
     error: String?,
     show: Boolean,
     showErrorBanner: Boolean,
+    osdA: Float = 1f,
 ) {
     if (show) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
@@ -1035,7 +1039,7 @@ private fun PlayerOsdPanel(
                     .padding(horizontal = 24.dp, vertical = 20.dp)
                     .height(112.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(C.Panel.copy(alpha = 0.90f))
+                    .background(C.Panel.copy(alpha = 0.90f * osdA))
                     .border(1.dp, C.Border, RoundedCornerShape(14.dp))
                     .padding(horizontal = 24.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1130,7 +1134,7 @@ private fun PlayerOsdPanel(
                 color = Color(0xFFFF6B6B), fontSize = 15.sp,
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .background(C.Panel.copy(alpha = 0.9f))
+                    .background(C.Panel.copy(alpha = 0.9f * osdA))
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             )
         }
@@ -1147,6 +1151,7 @@ private fun SeekPanel(
     archPos: Long,
     archDur: Long,
     playingNow: Boolean,
+    osdA: Float = 1f,
 ) {
         val arc = archiveProg
         val total = archDur.coerceAtLeast(1L)
@@ -1158,7 +1163,7 @@ private fun SeekPanel(
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp, vertical = 20.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(C.Panel.copy(alpha = 0.94f))
+                    .background(C.Panel.copy(alpha = 0.94f * osdA))
                     .border(1.dp, C.Accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                     .padding(horizontal = 22.dp, vertical = 12.dp)
             ) {
@@ -1265,6 +1270,7 @@ private fun ChannelListPanel(
     groupEntries: List<Triple<Long?, String, Int>>,
     listState: LazyListState,
     groupState: LazyListState,
+    osdA: Float = 1f,
 ) {
         val curGroupName = groupEntries.firstOrNull { it.first == listGroupId }?.second ?: "Каналы"
         val selCh = listChannels.getOrNull(listSel) ?: channel
@@ -1282,7 +1288,7 @@ private fun ChannelListPanel(
                             .fillMaxHeight()
                             .width(440.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(C.Panel.copy(alpha = 0.92f))
+                            .background(C.Panel.copy(alpha = 0.92f * osdA))
                             .border(1.dp, C.Border, RoundedCornerShape(14.dp))
                             .verticalScroll(rememberScrollState())
                             .padding(22.dp)
@@ -1299,7 +1305,7 @@ private fun ChannelListPanel(
                 Modifier
                     .width(480.dp)
                     .fillMaxHeight()
-                    .background(C.Panel.copy(alpha = 0.94f))
+                    .background(C.Panel.copy(alpha = 0.94f * osdA))
                     .padding(top = 20.dp, bottom = 12.dp)
             ) {
                 Row(

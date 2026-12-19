@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 /** Локальная база: плейлисты, группы, каналы, EPG. Без Room — один файл, ручной SQL. */
-class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_tv.db", null, 1) {
+class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_tv.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -20,7 +20,9 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
                 user_name TEXT NOT NULL DEFAULT '',
                 pass_word TEXT NOT NULL DEFAULT '',
                 epg_url TEXT NOT NULL DEFAULT '',
-                updated_at INTEGER NOT NULL DEFAULT 0
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                tag TEXT NOT NULL DEFAULT '',
+                epg_pl_url TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -70,13 +72,12 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Первая версия схемы; при смене схемы данные пересоздаются (перекачать плейлист недолго).
+        // Только дополняем схему: телепрограмма большая, пересоздавать таблицы дорого.
+        if (oldVersion < 2) {
+            runCatching { db.execSQL("ALTER TABLE playlists ADD COLUMN tag TEXT NOT NULL DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE playlists ADD COLUMN epg_pl_url TEXT NOT NULL DEFAULT ''") }
+        }
         db.execSQL("DROP TABLE IF EXISTS programs_new")
-        db.execSQL("DROP TABLE IF EXISTS programs")
-        db.execSQL("DROP TABLE IF EXISTS channels")
-        db.execSQL("DROP TABLE IF EXISTS groups")
-        db.execSQL("DROP TABLE IF EXISTS playlists")
-        onCreate(db)
     }
 
     // ---------- playlists ----------
@@ -91,6 +92,8 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         v.put("pass_word", p.pass)
         v.put("epg_url", p.epgUrl)
         v.put("updated_at", p.updatedAt)
+        v.put("tag", p.tag)
+        v.put("epg_pl_url", p.epgPlaylistUrl)
         return writableDatabase.insert("playlists", null, v)
     }
 
@@ -104,20 +107,23 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         v.put("pass_word", p.pass)
         v.put("epg_url", p.epgUrl)
         v.put("updated_at", p.updatedAt)
+        v.put("tag", p.tag)
+        v.put("epg_pl_url", p.epgPlaylistUrl)
         writableDatabase.update("playlists", v, "id=?", arrayOf(p.id.toString()))
     }
 
     fun playlists(): List<Playlist> {
         val out = mutableListOf<Playlist>()
         readableDatabase.rawQuery(
-            "SELECT id, kind, name, url, host, user_name, pass_word, epg_url, updated_at FROM playlists ORDER BY id",
+            "SELECT id, kind, name, url, host, user_name, pass_word, epg_url, updated_at, tag, epg_pl_url FROM playlists ORDER BY id",
             null
         ).use { c ->
             while (c.moveToNext()) {
                 out += Playlist(
                     id = c.getLong(0), kind = c.getString(1), name = c.getString(2),
                     url = c.getString(3), host = c.getString(4), user = c.getString(5),
-                    pass = c.getString(6), epgUrl = c.getString(7), updatedAt = c.getLong(8)
+                    pass = c.getString(6), epgUrl = c.getString(7), updatedAt = c.getLong(8),
+                    tag = c.getString(9) ?: "", epgPlaylistUrl = c.getString(10) ?: ""
                 )
             }
         }
@@ -136,6 +142,21 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         } finally {
             db.endTransaction()
         }
+    }
+
+    /** Сколько каналов и групп в каждом плейлисте (для экрана «Плейлисты»). */
+    fun playlistCounts(): Map<Long, Pair<Int, Int>> {
+        val ch = HashMap<Long, Int>()
+        val gr = HashMap<Long, Int>()
+        readableDatabase.rawQuery("SELECT playlist_id, COUNT(*) FROM channels GROUP BY playlist_id", null).use { c ->
+            while (c.moveToNext()) ch[c.getLong(0)] = c.getInt(1)
+        }
+        readableDatabase.rawQuery("SELECT playlist_id, COUNT(*) FROM groups GROUP BY playlist_id", null).use { c ->
+            while (c.moveToNext()) gr[c.getLong(0)] = c.getInt(1)
+        }
+        val out = HashMap<Long, Pair<Int, Int>>()
+        for (id in ch.keys + gr.keys) out[id] = (ch[id] ?: 0) to (gr[id] ?: 0)
+        return out
     }
 
     // ---------- groups / channels ----------

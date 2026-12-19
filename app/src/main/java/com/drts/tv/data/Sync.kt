@@ -25,11 +25,11 @@ object Sync {
             val groups = db.groups(pl.id).size
 
             // EPG-ссылку уточняем автоматически, если владелец не задал свою.
+            // Свой url-tvg плейлиста запоминаем отдельно: выбранный источник EPG его не затирает.
+            val ownEpg = if (pl.kind == "XTREAM") Xtream.epgUrl(pl.host, pl.user, pl.pass) else parsed.epgUrl
             var epgUrl = pl.epgUrl.trim()
-            if (epgUrl.isEmpty()) {
-                epgUrl = if (pl.kind == "XTREAM") Xtream.epgUrl(pl.host, pl.user, pl.pass) else parsed.epgUrl
-            }
-            db.updatePlaylist(pl.copy(epgUrl = epgUrl, updatedAt = System.currentTimeMillis()))
+            if (epgUrl.isEmpty()) epgUrl = ownEpg
+            db.updatePlaylist(pl.copy(epgUrl = epgUrl, epgPlaylistUrl = ownEpg.ifBlank { pl.epgPlaylistUrl }, updatedAt = System.currentTimeMillis()))
 
             var programs = 0
             var epgError: String? = null

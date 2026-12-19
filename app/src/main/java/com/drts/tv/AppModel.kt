@@ -2,6 +2,7 @@ package com.drts.tv
 
 import android.content.Context
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -30,6 +31,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Прозрачность OSD: множитель фона плашек (1 — непрозрачный). */
+val OSD_ALPHAS = listOf(1f, 0.9f, 0.8f, 0.7f, 0.6f, 0.5f, 0.35f)
+fun osdPercent(v: Float): String = "${Math.round(v * 100)} %"
 
 /** Варианты часов на экране воспроизведения. */
 val CLOCK_MODES = listOf("выкл", "вкл", "на фоне", "без фона (белые в обводке)")
@@ -119,13 +124,32 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     }
     fun epgUrlFor(pl: Playlist): String {
         if (epgSource == "custom") return epgCustom
+        if (epgSource == "playlist") return pl.epgPlaylistUrl.ifBlank { pl.epgUrl }
         val src = EPG_SOURCES.firstOrNull { it.key == epgSource }
         return if (src == null || src.url.isEmpty()) pl.epgUrl else src.url
     }
+    /** Фактический адрес телепрограммы для текущего источника (показываем в настройках). */
+    fun epgUrlShown(): String {
+        val pl = active ?: return ""
+        return epgUrlFor(pl)
+    }
+    /** Свой адрес EPG из плейлиста (url-tvg), без подмены выбранным источником. */
+    fun epgPlaylistUrlShown(): String = (active?.epgPlaylistUrl ?: "").ifBlank { "" }
     /** Заголовок выбранного источника для настроек. */
     fun epgSourceTitle(): String {
         if (epgSource == "custom") return epgCustom.ifBlank { "свой источник" }
         return EPG_SOURCES.firstOrNull { it.key == epgSource }?.label ?: epgSource
+    }
+
+    /** Прозрачность фона плашек OSD (1 — как сейчас, меньше — прозрачнее). */
+    var osdAlpha by mutableFloatStateOf(prefs.getFloat("osd_alpha", 1f)); private set
+    fun applyOsdAlpha(v: Float) {
+        osdAlpha = v.coerceIn(0.3f, 1f)
+        prefs.edit().putFloat("osd_alpha", osdAlpha).apply()
+    }
+    fun cycleOsd(dir: Int) {
+        val i = OSD_ALPHAS.indexOfFirst { kotlin.math.abs(it - osdAlpha) < 0.02f }.let { if (it < 0) 0 else it }
+        applyOsdAlpha(OSD_ALPHAS[((i + dir) % OSD_ALPHAS.size + OSD_ALPHAS.size) % OSD_ALPHAS.size])
     }
 
     // Плеер живёт всё время работы приложения: при выходе в гид звук текущего канала продолжает играть.
@@ -421,11 +445,25 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         }
     }
 
+    /** Уже сохранённый плейлист с тем же источником (чтобы не плодить дубликаты). */
+    private fun findSameM3u(url: String): Playlist? =
+        playlists.firstOrNull { it.kind == "M3U" && it.url.equals(url.trim(), ignoreCase = true) }
+
+    private fun findSameXtream(host: String, user: String): Playlist? =
+        playlists.firstOrNull { it.kind == "XTREAM" && it.host.equals(host, ignoreCase = true) && it.user == user }
+
     fun addM3u(url: String, epg: String = "") {
+        val u = url.trim()
+        val same = findSameM3u(u)
+        if (same != null) {
+            android.util.Log.i("drtsTV", "addM3u: обновляю существующий плейлист id=${same.id}")
+            sync(same.copy(url = u, epgUrl = epg.trim(), epgPlaylistUrl = ""))
+            return
+        }
         val pl = Playlist(
             kind = "M3U",
-            name = url.substringAfterLast('/').substringBefore('?').ifBlank { "Плейлист" },
-            url = url.trim(), epgUrl = epg.trim(),
+            name = u.substringAfterLast('/').substringBefore('?').ifBlank { "Плейлист" },
+            url = u, epgUrl = epg.trim(),
             updatedAt = System.currentTimeMillis()
         )
         syncStage = "Загрузка плейлиста…"
@@ -439,7 +477,14 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
 
     fun addXtream(host: String, user: String, pass: String) {
         val h = host.trim().let { if (it.startsWith("http")) it else "http://$it" }
-        val pl = Playlist(kind = "XTREAM", name = user.trim(), host = h, user = user.trim(), pass = pass.trim(), updatedAt = System.currentTimeMillis())
+        val u = user.trim()
+        val same = findSameXtream(h, u)
+        if (same != null) {
+            android.util.Log.i("drtsTV", "addXtream: обновляю существующий плейлист id=${same.id}")
+            sync(same.copy(host = h, user = u, pass = pass.trim()))
+            return
+        }
+        val pl = Playlist(kind = "XTREAM", name = u, host = h, user = u, pass = pass.trim(), updatedAt = System.currentTimeMillis())
         syncStage = "Загрузка плейлиста…"
         scope.launch {
             val id = withContext(Dispatchers.IO) { db.addPlaylist(pl) }
@@ -449,14 +494,29 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         }
     }
 
+    /** Тег (метка) плейлиста. */
+    fun setTag(pl: Playlist, tag: String) {
+        val t = tag.trim().take(40)
+        val upd = pl.copy(tag = t)
+        scope.launch {
+            withContext(Dispatchers.IO) { db.updatePlaylist(upd) }
+            playlists = withContext(Dispatchers.IO) { db.playlists() }
+            if (active?.id == upd.id) active = upd
+        }
+    }
+
     fun deletePlaylist(pl: Playlist) {
         scope.launch {
             withContext(Dispatchers.IO) { db.deletePlaylist(pl.id) }
             val pls = withContext(Dispatchers.IO) { db.playlists() }
             playlists = pls
+            syncError = null
             if (active?.id == pl.id) {
                 val next = pls.firstOrNull()
-                if (next != null) loadPlaylist(next) else { active = null; groups = emptyList(); channels = emptyList() }
+                if (next != null) loadPlaylist(next)
+                else { active = null; groups = emptyList(); channels = emptyList(); groupStats = GroupStats(0, 0, emptyMap()) }
+            } else {
+                active?.let { loadPlaylist(it) }
             }
         }
     }

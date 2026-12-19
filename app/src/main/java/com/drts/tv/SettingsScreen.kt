@@ -45,7 +45,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.drts.tv.data.Playlist
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -69,6 +72,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
     var win by remember { mutableStateOf<String?>(null) }   // "playlists" | "epg" | "epg_custom" | "check" | "clock"
     var winSel by remember { mutableIntStateOf(0) }          // выбранный пункт в окне
     var confirmDel by remember { mutableStateOf<Long?>(null) }
+    var plTarget by remember { mutableStateOf<Playlist?>(null) }        // плейлист, выбранный в меню действий
+    var plCounts by remember { mutableStateOf<Map<Long, Pair<Int, Int>>>(emptyMap()) }
     var showHelp by remember { mutableStateOf(false) }
     // фокус на корневой Box настроек: держим им управление, пока не открыто окно (win != null)
     var rootFocus by remember { mutableStateOf(false) }
@@ -78,12 +83,12 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
 
     val sections = listOf(
         "Плейлист и EPG" to "источники, обновление",
-        "Оформление" to "часы, тема",
+        "Оформление" to "часы, прозрачность, тема",
         "Помощь" to "кнопки пульта",
     )
     val rows: List<String> = when (section) {
         0 -> listOf("pl", "add", "epg", "period", "autostart", "check")
-        1 -> listOf("clock", "theme")
+        1 -> listOf("clock", "osd", "theme")
         else -> listOf("help")
     }
 
@@ -125,6 +130,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
             "playlists" -> model.playlists.indexOfFirst { it.id == model.active?.id }.let { if (it < 0) 0 else it }
             "epg" -> EPG_SOURCES.indexOfFirst { it.key == model.epgSource }.coerceAtLeast(0)
             "clock" -> model.clockMode
+            "pl_menu", "pl_del" -> 0
             else -> 0
         }
         okLock = SystemClock.uptimeMillis() + 350
@@ -133,7 +139,9 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
     }
 
     fun winCount(): Int = when (win) {
-        "playlists" -> model.playlists.size + 2
+        "playlists" -> model.playlists.size + 1
+        "pl_menu" -> 5
+        "pl_del" -> 2
         "epg" -> EPG_SOURCES.size
         "clock" -> CLOCK_MODES.size
         "check" -> 2
@@ -146,17 +154,27 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
         when (win) {
             "playlists" -> {
                 val pls = model.playlists
-                when {
-                    sel < pls.size -> { model.loadPlaylist(pls[sel]); confirmDel = null; win = null }
-                    sel == pls.size -> { confirmDel = null; win = null; onAdd() }
-                    else -> {
-                        val act = model.active
-                        if (act != null) {
-                            if (confirmDel == act.id) { confirmDel = null; model.deletePlaylist(act); win = null }
-                            else confirmDel = act.id
-                        }
-                    }
+                if (sel < pls.size) { plTarget = pls[sel]; winSel = 0; win = "pl_menu" }
+                else { confirmDel = null; win = null; onAdd() }
+            }
+            "pl_menu" -> {
+                val pl = plTarget
+                when (sel) {
+                    0 -> if (pl != null) { model.loadPlaylist(pl); win = null }
+                    1 -> if (pl != null) { model.sync(pl); win = null }
+                    2 -> { win = "pl_tag" }
+                    3 -> { winSel = 0; win = "pl_del" }
+                    else -> win = "playlists"
                 }
+            }
+            "pl_del" -> {
+                val pl = plTarget
+                if (sel == 0 && pl != null) {
+                    model.deletePlaylist(pl)
+                    plTarget = null
+                    win = "playlists"
+                    winSel = 0
+                } else win = "pl_menu"
             }
             "epg" -> {
                 val src = EPG_SOURCES.getOrNull(sel)
@@ -183,6 +201,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
             "autostart" -> model.toggleAutoStart()
             "check" -> openWin("check")
             "clock" -> openWin("clock")
+            "osd" -> model.cycleOsd(1)
             "theme" -> {}
             "help" -> showHelp = true
         }
@@ -204,6 +223,9 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
             when {
                 showHelp -> showHelp = false
                 win == "epg_custom" -> win = "epg"
+                win == "pl_tag" -> { win = "pl_menu"; winSel = 2 }
+                win == "pl_del" -> { win = "pl_menu"; winSel = 3 }
+                win == "pl_menu" -> { win = "playlists"; winSel = model.playlists.indexOfFirst { it.id == plTarget?.id }.coerceAtLeast(0) }
                 win == "check" && chRunning -> { chJob?.cancel(); chJob = null; chRunning = false; win = null }
                 win != null -> win = null
                 else -> onBack()
@@ -218,6 +240,12 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
     // окно проверки закрыли — прогон останавливаем
     LaunchedEffect(win) {
         if (win != "check" && chJob != null) { chJob?.cancel(); chJob = null; chRunning = false }
+    }
+    // счётчики каналов/групп для окна «Плейлисты»
+    LaunchedEffect(win, model.playlists) {
+        if (win != null && win!!.startsWith("pl")) {
+            plCounts = withContext(Dispatchers.IO) { model.db.playlistCounts() }
+        }
     }
     // выбранная карточка всегда видна в прокрутке (проверка каналов не обрезается)
     LaunchedEffect(section, row, inRail) {
@@ -249,7 +277,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                 if (showHelp) return@onPreviewKeyEvent false
                 if (win != null) {
                     // своё окно с полем ввода — там работает обычный Compose-фокус
-                    if (win == "epg_custom") return@onPreviewKeyEvent false
+                    if (win == "epg_custom" || win == "pl_tag") return@onPreviewKeyEvent false
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent true
                     val n = winCount()
                     when (code) {
@@ -258,11 +286,13 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                         KeyEvent.KEYCODE_DPAD_LEFT -> {
                             if (win == "clock" && n > 0) winSel = (winSel - 1 + n) % n
                             else if (win == "check") winSel = 0
+                            else if (win == "pl_del") winSel = 0
                             true
                         }
                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
                             if (win == "clock" && n > 0) winSel = (winSel + 1) % n
                             else if (win == "check") winSel = 1
+                            else if (win == "pl_del") winSel = 1
                             true
                         }
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> { winOk(); true }
@@ -289,6 +319,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                 when (rows.getOrNull(row)) {
                                     "period" -> periodCycle(-1)
                                     "autostart" -> model.toggleAutoStart()
+                                    "osd" -> model.cycleOsd(-1)
                                     else -> inRail = true
                                 }
                             }
@@ -301,6 +332,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                     "pl", "epg" -> sub = 1
                                     "period" -> periodCycle(1)
                                     "autostart" -> model.toggleAutoStart()
+                                    "osd" -> model.cycleOsd(1)
                                     else -> {}
                                 }
                             }
@@ -365,7 +397,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                 SettingCard(
                                     modifier = Modifier.weight(1f),
                                     title = model.active?.let {
-                                        "${it.name} · ${it.kind} · активный"
+                                        it.name + (if (it.tag.isNotBlank()) " · [${it.tag}]" else "") + " · ${it.kind} · активный"
                                     } ?: "Плейлист не выбран",
                                     hint = model.active?.let { "$chCount каналов · $grpCount групп · обновлён ${fmtUpd(plLast)}" }
                                         ?: "выберите или добавьте плейлист",
@@ -392,7 +424,10 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                 SettingCard(
                                     modifier = Modifier.weight(1f),
                                     title = "Источник · ${model.epgSourceTitle()}",
-                                    hint = (if (epgDesc.isNotEmpty()) "$epgDesc · " else "") + "обновлён ${fmtUpd(model.epgUpdatedAt)}",
+                                    hint = (if (model.epgSource == "playlist") {
+                                        val u = model.epgPlaylistUrlShown()
+                                        (if (u.isNotEmpty()) u else "в плейлисте нет url-tvg") + " · "
+                                    } else if (epgDesc.isNotEmpty()) "$epgDesc · " else "") + "обновлён ${fmtUpd(model.epgUpdatedAt)}",
                                     focused = !inRail && row == 2 && sub == 0,
                                     trailing = "изменить ›",
                                 )
@@ -439,9 +474,17 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                             Spacer(Modifier.height(8.dp))
                             SettingCard(
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[1]),
+                                title = "Прозрачность плашек (OSD)",
+                                hint = "фон меню, списка каналов, перемотки и истории",
+                                focused = !inRail && row == 1,
+                                trailing = "◄ " + osdPercent(model.osdAlpha) + " ►",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[2]),
                                 title = "Тема оформления",
                                 hint = "стиль гида и плеера",
-                                focused = !inRail && row == 1,
+                                focused = !inRail && row == 2,
                                 trailing = "Тёмная",
                             )
                         }
@@ -467,7 +510,14 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
 
         // ---------- окна ----------
         when (win) {
-            "playlists" -> PlaylistsWindow(model = model, sel = winSel, confirmDel = confirmDel)
+            "playlists" -> PlaylistsWindow(model = model, sel = winSel, counts = plCounts)
+            "pl_menu" -> PlMenuWindow(pl = plTarget, sel = winSel, isActive = plTarget?.id == model.active?.id)
+            "pl_tag" -> PlTagWindow(
+                pl = plTarget,
+                onSave = { tag -> plTarget?.let { model.setTag(it, tag) }; winSel = 2; okLock = SystemClock.uptimeMillis() + 350; win = "pl_menu" },
+                onCancel = { winSel = 2; okLock = SystemClock.uptimeMillis() + 350; win = "pl_menu" },
+            )
+            "pl_del" -> PlDelWindow(pl = plTarget, sel = winSel)
             "epg" -> EpgWindow(model = model, sel = winSel)
             "epg_custom" -> EpgCustomWindow(model, onClose = { winSel = 0; okLock = SystemClock.uptimeMillis() + 350; win = "epg" })
             "check" -> CheckWindow(
@@ -575,30 +625,38 @@ fun RefreshGlyph(color: Color, size: Dp = 22.dp) {
     }
 }
 
-/** Окно: список плейлистов — выбрать, удалить, добавить. Пункт выбирает SettingsScreen (sel). */
+/** Окно: сохранённые плейлисты — тег, число каналов, вход в меню действий. */
 @Composable
-private fun PlaylistsWindow(model: AppModel, sel: Int, confirmDel: Long?) {
+private fun PlaylistsWindow(model: AppModel, sel: Int, counts: Map<Long, Pair<Int, Int>>) {
     val playlists = model.playlists
     val act = model.active
     Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
         Column(
             Modifier
-                .width(900.dp)
+                .width(940.dp)
                 .heightIn(max = 660.dp)
                 .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
                 .border(1.dp, C.Border, RoundedCornerShape(16.dp))
                 .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Text("Плейлисты", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Text("OK — меню плейлиста: открыть, обновить, задать тег, удалить",
+                color = C.Text2, fontSize = 13.sp)
             Spacer(Modifier.height(10.dp))
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (playlists.isEmpty()) {
+                    WinRow(title = "Плейлистов пока нет", hint = "добавьте файл .m3u или ссылку", focused = false)
+                }
                 playlists.forEachIndexed { i, p ->
                     val on = p.id == act?.id
+                    val c = counts[p.id]
+                    val cnt = if (c != null) " · ${c.first} каналов, ${c.second} групп" else ""
                     WinRow(
-                        title = p.name + if (on) "  · активный" else "",
-                        hint = "${p.kind} · обновлён ${fmtUpd(p.updatedAt)}" +
-                            if (p.url.isNotBlank()) " · " + maskUrl(p.url) else "",
-                        trailing = if (on) "✓" else null,
+                        title = p.name + (if (p.tag.isNotBlank()) "  ·  [${p.tag}]" else ""),
+                        hint = p.kind + cnt + " · обновлён ${fmtUpd(p.updatedAt)}" +
+                            (if (p.url.isNotBlank()) " · " + maskUrl(p.url) else ""),
+                        trailing = if (on) "активный ✓" else "›",
                         focused = sel == i,
                     )
                 }
@@ -608,16 +666,129 @@ private fun PlaylistsWindow(model: AppModel, sel: Int, confirmDel: Long?) {
                     trailing = "OK",
                     focused = sel == playlists.size,
                 )
-                WinRow(
-                    title = if (act != null && confirmDel == act.id) "Нажмите ещё раз — УДАЛИТЬ «${act.name}»"
-                    else "Удалить активный плейлист",
-                    hint = act?.name ?: "",
-                    danger = true,
-                    focused = sel == playlists.size + 1,
-                )
             }
             Spacer(Modifier.height(8.dp))
-            Text("↑↓ — выбор   OK — действие   BACK — закрыть", color = C.Text2.copy(alpha = 0.7f), fontSize = 12.sp)
+            Text("↑↓ — выбор   OK — открыть меню   BACK — закрыть", color = C.Text2.copy(alpha = 0.7f), fontSize = 12.sp)
+        }
+    }
+}
+
+/** Окно: действия с выбранным плейлистом. */
+@Composable
+private fun PlMenuWindow(pl: Playlist?, sel: Int, isActive: Boolean) {
+    Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier
+                .width(760.dp)
+                .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                .padding(horizontal = 24.dp, vertical = 18.dp)
+        ) {
+            Text(
+                pl?.name ?: "Плейлист",
+                color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                (pl?.kind ?: "") + (if (pl != null && pl.tag.isNotBlank()) " · тег «${pl.tag}»" else "") +
+                    (if (isActive) " · активный" else ""),
+                color = C.Text2, fontSize = 13.sp
+            )
+            Spacer(Modifier.height(12.dp))
+            WinRow(title = if (isActive) "Открыть (уже активный)" else "Открыть (сделать активным)",
+                hint = "загрузить каналы этого плейлиста", trailing = "OK", focused = sel == 0)
+            WinRow(title = "Обновить плейлист", hint = "перекачать каналы и группы с сервера",
+                focused = sel == 1)
+            WinRow(
+                title = if (pl != null && pl.tag.isNotBlank()) "Изменить тег" else "Задать тег",
+                hint = "короткая метка: провайдер, город, «архив»…",
+                trailing = if (pl != null && pl.tag.isNotBlank()) "[${pl.tag}]" else null,
+                focused = sel == 2
+            )
+            WinRow(title = "Удалить плейлист", hint = pl?.name ?: "", danger = true, focused = sel == 3)
+            WinRow(title = "Отмена", focused = sel == 4)
+            Spacer(Modifier.height(8.dp))
+            Text("↑↓ — выбор   OK — выполнить   BACK — назад", color = C.Text2.copy(alpha = 0.7f), fontSize = 12.sp)
+        }
+    }
+}
+
+/** Окно: тег плейлиста (поле ввода — обычный Compose-фокус). */
+@Composable
+private fun PlTagWindow(pl: Playlist?, onSave: (String) -> Unit, onCancel: () -> Unit) {
+    var tag by remember { mutableStateOf(pl?.tag ?: "") }
+    val focus = remember { FocusRequester() }
+    var gotFocus by remember { mutableStateOf(false) }
+    grabFocus(focus, gotFocus)
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = C.Text, unfocusedTextColor = C.Text,
+        focusedBorderColor = C.Accent, unfocusedBorderColor = C.Border,
+        cursorColor = C.Accent,
+        focusedContainerColor = C.Panel, unfocusedContainerColor = C.Panel,
+        focusedPlaceholderColor = C.Text2, unfocusedPlaceholderColor = C.Text2,
+    )
+
+    Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier
+                .width(760.dp)
+                .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                .padding(horizontal = 24.dp, vertical = 18.dp)
+        ) {
+            Text("Тег плейлиста", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                (pl?.name ?: "") + " — метка видна в списке и в карточке активного плейлиста",
+                color = C.Text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = tag,
+                onValueChange = { tag = it.take(40) },
+                singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
+                placeholder = { Text("например: провайдер, архив") },
+                modifier = Modifier.onFocusChanged { gotFocus = it.isFocused }.focusRequester(focus).fillMaxWidth()
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                WinButton("Сохранить", primary = true) { onSave(tag.trim()) }
+                Spacer(Modifier.width(10.dp))
+                WinButton("Очистить") { tag = "" }
+                Spacer(Modifier.width(10.dp))
+                WinButton("Отмена") { onCancel() }
+            }
+        }
+    }
+}
+
+/** Окно: подтверждение удаления плейлиста. */
+@Composable
+private fun PlDelWindow(pl: Playlist?, sel: Int) {
+    Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier
+                .width(760.dp)
+                .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                .padding(horizontal = 24.dp, vertical = 18.dp)
+        ) {
+            Text("Удалить плейлист?", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                (pl?.name ?: "") + " — будут удалены его каналы и группы, телепрограмма остаётся",
+                color = C.Text2, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                WinBtn("Удалить", focused = sel == 0)
+                Box(Modifier.width(1.dp).height(44.dp).background(C.Border))
+                WinBtn("Отмена", primary = true, focused = sel == 1)
+            }
+            Spacer(Modifier.height(10.dp))
+            Text("◄ ► — выбор   OK — выполнить   BACK — назад", color = C.Text2.copy(alpha = 0.7f), fontSize = 12.sp)
         }
     }
 }
@@ -646,7 +817,12 @@ private fun EpgWindow(model: AppModel, sel: Int) {
             Spacer(Modifier.height(10.dp))
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 EPG_SOURCES.forEachIndexed { i, src ->
-                    val desc = if (src.key == "custom" && model.epgCustom.isNotBlank()) model.epgCustom else src.desc
+                    val desc = when {
+                        src.key == "custom" && model.epgCustom.isNotBlank() -> model.epgCustom
+                        src.key == "playlist" -> model.epgPlaylistUrlShown()
+                            .ifBlank { "адрес телепрограммы берётся из плейлиста (url-tvg в плейлисте не найден)" }
+                        else -> src.desc
+                    }
                     WinRow(
                         title = src.label + if (src.key == "epg2") "  ·  по умолчанию" else "",
                         hint = desc,

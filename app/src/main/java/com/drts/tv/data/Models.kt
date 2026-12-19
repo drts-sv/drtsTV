@@ -8,8 +8,10 @@ data class Playlist(
     val host: String = "",     // Xtream host, e.g. http://host:8080
     val user: String = "",
     val pass: String = "",
-    val epgUrl: String = "",
+    val epgUrl: String = "",       // адрес EPG, который реально используется (может быть из выбранного источника)
     val updatedAt: Long = 0,
+    val tag: String = "",          // метка игрока/поставщика, чтобы различать плейлисты
+    val epgPlaylistUrl: String = "", // url-tvg из самого плейлиста (не перезаписывается выбранным источником)
 )
 
 data class Group(
