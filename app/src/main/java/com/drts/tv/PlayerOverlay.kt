@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -919,378 +920,50 @@ fun PlayerOverlay(
             }
         }
 
-        // ---------- OSD ----------
-        if (osd && !menusOpen && !seekOpen) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 20.dp)
-                        .height(112.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(C.Panel.copy(alpha = 0.90f))
-                        .border(1.dp, C.Border, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 24.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        channel.num.toString().padStart(3, '0'),
-                        color = C.Accent, fontSize = 30.sp, fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Logo(channel.logo, 56.dp)
-                    Spacer(Modifier.width(16.dp))
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                channel.name, color = C.Text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (archiveProg != null) {
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    "АРХИВ",
-                                    color = C.OnAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(C.Accent)
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                            if (channel.favorite) {
-                                Spacer(Modifier.width(8.dp))
-                                Text("★", color = C.Accent, fontSize = 15.sp)
-                            }
-                        }
-                        val p = curProg
-                        if (p != null) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "${fmtTimeRange(p.start, p.end)}   ${p.title.ifBlank { "Без названия" }}",
-                                    color = C.Text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (archiveProg != null) {
-                                val total = archDur.coerceAtLeast(1L)
-                                val frac = (archPos.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                                Spacer(Modifier.height(5.dp))
-                                Box(
-                                    Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(C.Border)
-                                ) {
-                                    Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent))
-                                }
-                                Spacer(Modifier.height(5.dp))
-                                Text(
-                                    "${fmtTime(p.start + archPos)} / ${fmtDur((total - archPos).coerceAtLeast(0L))}",
-                                    color = C.Text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (archiveProg == null) {
-                                val frac = ((now - p.start).toFloat() / (p.end - p.start).toFloat()).coerceIn(0f, 1f)
-                                Spacer(Modifier.height(5.dp))
-                                Box(
-                                    Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(C.Border)
-                                ) {
-                                    Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent))
-                                }
-                                val np = nextProg
-                                if (np != null) {
-                                    Spacer(Modifier.height(5.dp))
-                                    Text(
-                                        "Далее: ${np.title} (${fmtTime(np.start)})",
-                                        color = C.Text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        } else {
-                            Text(
-                                if (error != null) error!! + "  ·  OK — повторить · автоповтор 10 с" else "Загрузка потока…",
-                                color = if (error != null) Color(0xFFFF6B6B) else C.Text2,
-                                fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(16.dp))
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(fmtTime(now), color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-            }
-        } else if (!osd && !menusOpen && error != null) {
-            Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.TopCenter) {
-                Text(
-                    error!! + "  ·  OK — повторить  ·  автоповтор каждые 10 с",
-                    color = Color(0xFFFF6B6B), fontSize = 15.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(C.Panel.copy(alpha = 0.9f))
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-            }
-        }
+        // ---------- OSD и сообщение об ошибке ----------
+        PlayerOsdPanel(
+            channel = channel,
+            curProg = curProg,
+            nextProg = nextProg,
+            archiveProg = archiveProg,
+            archPos = archPos,
+            archDur = archDur,
+            now = now,
+            error = error,
+            show = osd && !menusOpen && !seekOpen,
+            showErrorBanner = !osd && !menusOpen && error != null,
+        )
 
         // ---------- плашка перемотки (▲ в плашке инфо; держится до BACK) ----------
         if (seekOpen && !menusOpen) {
-            val arc = archiveProg
-            val total = archDur.coerceAtLeast(1L)
-            val frac = if (arc != null) (archPos.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-            else curProg?.let { p -> ((now - p.start).toFloat() / (p.end - p.start).toFloat()).coerceIn(0f, 1f) } ?: 0f
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 20.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(C.Panel.copy(alpha = 0.94f))
-                        .border(1.dp, C.Accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 22.dp, vertical = 12.dp)
-                ) {
-                    // строка канала: логотип · номер · название · передача
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Logo(channel.logo, 28.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Text(channel.num.toString().padStart(3, '0'), color = C.Accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            channel.name, color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Text(
-                            arc?.title ?: curProg?.title ?: "", color = C.Text2, fontSize = 15.sp,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(C.Border))
-                    Spacer(Modifier.height(8.dp))
-                    // перемотка: круглая кнопка паузы слева от полосы
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // круглая кнопка пауза/плей (OK): играет — контур, на паузе — залита акцентом
-                        Box(
-                            Modifier
-                                .size(56.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (playingNow) C.PanelHi else C.Accent)
-                                .border(2.dp, C.Accent, RoundedCornerShape(999.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (playingNow) {
-                                // две вертикальные полосы «пауза»
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Box(Modifier.width(5.dp).height(20.dp).clip(RoundedCornerShape(2.dp)).background(C.Accent))
-                                    Box(Modifier.width(5.dp).height(20.dp).clip(RoundedCornerShape(2.dp)).background(C.Accent))
-                                }
-                            } else {
-                                // треугольник «плей»
-                                Text("▶", color = Color(0xFF06121F), fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        Spacer(Modifier.width(20.dp))
-                        Column(Modifier.weight(1f)) {
-                            Box(Modifier.fillMaxWidth()) {
-                                if (arc != null) {
-                                    Row(
-                                        Modifier.align(Alignment.Center),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text("◄  −10 с", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                        Spacer(Modifier.width(20.dp))
-                                        Text("+10 с  ►", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                } else {
-                                    Text(
-                                        "ЭФИР", color = C.Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.align(Alignment.CenterStart)
-                                    )
-                                }
-                                Text(
-                                    if (arc != null) "${fmtTime(arc.start + archPos)} / ${fmtDur((total - archPos).coerceAtLeast(0L))}"
-                                    else (curProg?.let { "${fmtTime(it.start)} — ${fmtTime(it.end)}" } ?: ""),
-                                    color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.align(Alignment.CenterEnd)
-                                )
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(C.Border)) {
-                                Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent))
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                if (arc != null) "◄ ► — перемотка 10 с · OK — пауза · ▼ — инфо · BACK — закрыть, ещё BACK — эфир"
-                                else "OK — пауза · BACK — закрыть",
-                                color = C.Text2, fontSize = 12.sp
-                            )
-                        }
-                    }
-                }
-            }
+            SeekPanel(
+                channel = channel,
+                archiveProg = archiveProg,
+                curProg = curProg,
+                now = now,
+                archPos = archPos,
+                archDur = archDur,
+                playingNow = playingNow,
+            )
         }
 
         // ---------- быстрый список каналов (►): каналы с передачами, ◄ — группы ----------
         if (listOpen) {
-            val curGroupName = groupEntries.firstOrNull { it.first == listGroupId }?.second ?: "Каналы"
-            val selCh = listChannels.getOrNull(listSel) ?: channel
-            val selProg = listProgs[selCh.id] ?: if (selCh.id == channel.id) curProg else null
-            Row(Modifier.fillMaxSize()) {
-                // плашка слева внизу: что играет (превью выбранного канала)
-                // плашка слева: описание выделенной передачи на всю высоту окна
-                Column(
-                    Modifier.weight(1f).fillMaxHeight().padding(start = 24.dp, top = 20.dp, bottom = 12.dp)
-                ) {
-                    if (!listLoading) {
-                        val desc = selProg?.desc.orEmpty().trim()
-                        if (desc.isNotEmpty()) Column(
-                            Modifier
-                                .fillMaxHeight()
-                                .width(440.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(C.Panel.copy(alpha = 0.92f))
-                                .border(1.dp, C.Border, RoundedCornerShape(14.dp))
-                                .verticalScroll(rememberScrollState())
-                                .padding(22.dp)
-                        ) {
-                            Text(
-                                desc,
-                                color = C.Text, fontSize = 16.sp, lineHeight = 23.sp
-                            )
-                        }
-                    }
-                }
-                // список справа: каналы группы или сами группы
-                Column(
-                    Modifier
-                        .width(480.dp)
-                        .fillMaxHeight()
-                        .background(C.Panel.copy(alpha = 0.94f))
-                        .padding(top = 20.dp, bottom = 12.dp)
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            if (listGroupOpen) "Группы каналов" else curGroupName,
-                            color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            if (listGroupOpen) "${groupEntries.size}" else "${listChannels.size}",
-                            color = C.Text2, fontSize = 14.sp
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    if (listLoading) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Dots() }
-                    } else if (listGroupOpen) {
-                        LazyColumn(state = groupState, modifier = Modifier.fillMaxSize()) {
-                            itemsIndexed(groupEntries, key = { _, g -> g.first ?: 0L }) { i, g ->
-                                val focused = i == groupSel
-                                val active = g.first == listGroupId
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 2.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (focused) C.Accent else Color.Transparent)
-                                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        g.second,
-                                        color = if (focused) C.OnAccent else C.Text,
-                                        fontSize = 17.sp,
-                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        "${g.third}",
-                                        color = if (focused) C.OnAccent.copy(alpha = 0.8f) else C.Text2,
-                                        fontSize = 13.sp
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                            itemsIndexed(listChannels, key = { _, ch -> ch.id }) { i, ch ->
-                                val focused = i == listSel
-                                val playing = ch.id == channel.id
-                                val p = listProgs[ch.id]
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 2.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (focused) C.Accent else Color.Transparent)
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Logo(ch.logo, 40.dp)
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(
-                                        ch.num.toString(),
-                                        color = if (focused) C.OnAccent else C.Text2, fontSize = 13.sp,
-                                        modifier = Modifier.width(34.dp)
-                                    )
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            ch.name,
-                                            color = if (focused) C.OnAccent else C.Text,
-                                            fontSize = 17.sp,
-                                            fontWeight = if (playing || focused) FontWeight.SemiBold else FontWeight.Normal,
-                                            maxLines = 1, overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            p?.title ?: "Нет программы передач",
-                                            color = if (focused) C.OnAccent.copy(alpha = 0.85f) else C.Text2,
-                                            fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (p != null) {
-                                            Spacer(Modifier.height(4.dp))
-                                            val frac = if (p.end > p.start) ((now - p.start).toFloat() / (p.end - p.start)).coerceIn(0f, 1f) else 0f
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Box(
-                                                    Modifier.weight(1f).height(3.dp)
-                                                        .clip(RoundedCornerShape(2.dp))
-                                                        .background(if (focused) C.OnAccent.copy(alpha = 0.35f) else C.PanelHi)
-                                                ) {
-                                                    Box(
-                                                        Modifier.fillMaxWidth(frac).height(3.dp)
-                                                            .background(if (focused) C.OnAccent else C.Accent)
-                                                    )
-                                                }
-                                                Spacer(Modifier.width(8.dp))
-                                                Text(
-                                                    fmtTimeRange(p.start, p.end),
-                                                    color = if (focused) C.OnAccent.copy(alpha = 0.85f) else C.Text2,
-                                                    fontSize = 11.sp
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (playing) Text("●", color = if (focused) C.OnAccent else C.Accent, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        if (listGroupOpen) "◄ ► — к каналам · OK — выбрать группу · BACK — назад"
-                        else "◄ — группы · OK — смотреть · удерж. OK — описание · BACK — закрыть",
-                        color = C.Text2.copy(alpha = 0.65f), fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 24.dp)
-                    )
-                }
-            }
+            ChannelListPanel(
+                channel = channel,
+                curProg = curProg,
+                now = now,
+                listChannels = listChannels,
+                listSel = listSel,
+                listProgs = listProgs,
+                listLoading = listLoading,
+                listGroupOpen = listGroupOpen,
+                groupSel = groupSel,
+                listGroupId = listGroupId,
+                groupEntries = groupEntries,
+                listState = listState,
+                groupState = groupState,
+            )
         }
 
         // значок «архив» — только иконка 38×38 в правом нижнем углу (значок обновления телепрограммы встаёт левее на той же линии)
@@ -1324,6 +997,416 @@ fun PlayerOverlay(
             }
         }
     }
+}
+
+@Composable
+private fun PlayerOsdPanel(
+    channel: Channel,
+    curProg: Program?,
+    nextProg: Program?,
+    archiveProg: Program?,
+    archPos: Long,
+    archDur: Long,
+    now: Long,
+    error: String?,
+    show: Boolean,
+    showErrorBanner: Boolean,
+) {
+    if (show) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 20.dp)
+                    .height(112.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(C.Panel.copy(alpha = 0.90f))
+                    .border(1.dp, C.Border, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 24.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    channel.num.toString().padStart(3, '0'),
+                    color = C.Accent, fontSize = 30.sp, fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.width(14.dp))
+                Logo(channel.logo, 56.dp)
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            channel.name, color = C.Text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (archiveProg != null) {
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                "АРХИВ",
+                                color = C.OnAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(C.Accent)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        if (channel.favorite) {
+                            Spacer(Modifier.width(8.dp))
+                            Text("★", color = C.Accent, fontSize = 15.sp)
+                        }
+                    }
+                    val p = curProg
+                    if (p != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${fmtTimeRange(p.start, p.end)}   ${p.title.ifBlank { "Без названия" }}",
+                                color = C.Text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (archiveProg != null) {
+                            val total = archDur.coerceAtLeast(1L)
+                            val frac = (archPos.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                            Spacer(Modifier.height(5.dp))
+                            Box(
+                                Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(C.Border)
+                            ) {
+                                Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent))
+                            }
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                "${fmtTime(p.start + archPos)} / ${fmtDur((total - archPos).coerceAtLeast(0L))}",
+                                color = C.Text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (archiveProg == null) {
+                            val frac = ((now - p.start).toFloat() / (p.end - p.start).toFloat()).coerceIn(0f, 1f)
+                            Spacer(Modifier.height(5.dp))
+                            Box(
+                                Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(C.Border)
+                            ) {
+                                Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent))
+                            }
+                            val np = nextProg
+                            if (np != null) {
+                                Spacer(Modifier.height(5.dp))
+                                Text(
+                                    "Далее: ${np.title} (${fmtTime(np.start)})",
+                                    color = C.Text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            if (error != null) error!! + "  ·  OK — повторить · автоповтор 10 с" else "Загрузка потока…",
+                            color = if (error != null) Color(0xFFFF6B6B) else C.Text2,
+                            fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(Modifier.width(16.dp))
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(fmtTime(now), color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+    } else if (showErrorBanner) {
+        Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.TopCenter) {
+            Text(
+                error!! + "  ·  OK — повторить  ·  автоповтор каждые 10 с",
+                color = Color(0xFFFF6B6B), fontSize = 15.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(C.Panel.copy(alpha = 0.9f))
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+        }
+    }
+
+}
+
+@Composable
+private fun SeekPanel(
+    channel: Channel,
+    archiveProg: Program?,
+    curProg: Program?,
+    now: Long,
+    archPos: Long,
+    archDur: Long,
+    playingNow: Boolean,
+) {
+        val arc = archiveProg
+        val total = archDur.coerceAtLeast(1L)
+        val frac = if (arc != null) (archPos.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+        else curProg?.let { p -> ((now - p.start).toFloat() / (p.end - p.start).toFloat()).coerceIn(0f, 1f) } ?: 0f
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 20.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(C.Panel.copy(alpha = 0.94f))
+                    .border(1.dp, C.Accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 22.dp, vertical = 12.dp)
+            ) {
+                // строка канала: логотип · номер · название · передача
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Logo(channel.logo, 28.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(channel.num.toString().padStart(3, '0'), color = C.Accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        channel.name, color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        arc?.title ?: curProg?.title ?: "", color = C.Text2, fontSize = 15.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(C.Border))
+                Spacer(Modifier.height(8.dp))
+                // перемотка: круглая кнопка паузы слева от полосы
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // круглая кнопка пауза/плей (OK): играет — контур, на паузе — залита акцентом
+                    Box(
+                        Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (playingNow) C.PanelHi else C.Accent)
+                            .border(2.dp, C.Accent, RoundedCornerShape(999.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (playingNow) {
+                            // две вертикальные полосы «пауза»
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Box(Modifier.width(5.dp).height(20.dp).clip(RoundedCornerShape(2.dp)).background(C.Accent))
+                                Box(Modifier.width(5.dp).height(20.dp).clip(RoundedCornerShape(2.dp)).background(C.Accent))
+                            }
+                        } else {
+                            // треугольник «плей»
+                            Text("▶", color = Color(0xFF06121F), fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Spacer(Modifier.width(20.dp))
+                    Column(Modifier.weight(1f)) {
+                        Box(Modifier.fillMaxWidth()) {
+                            if (arc != null) {
+                                Row(
+                                    Modifier.align(Alignment.Center),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("◄  −10 с", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    Spacer(Modifier.width(20.dp))
+                                    Text("+10 с  ►", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            } else {
+                                Text(
+                                    "ЭФИР", color = C.Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.align(Alignment.CenterStart)
+                                )
+                            }
+                            Text(
+                                if (arc != null) "${fmtTime(arc.start + archPos)} / ${fmtDur((total - archPos).coerceAtLeast(0L))}"
+                                else (curProg?.let { "${fmtTime(it.start)} — ${fmtTime(it.end)}" } ?: ""),
+                                color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                                modifier = Modifier.align(Alignment.CenterEnd)
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(C.Border)) {
+                            Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent))
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            if (arc != null) "◄ ► — перемотка 10 с · OK — пауза · ▼ — инфо · BACK — закрыть, ещё BACK — эфир"
+                            else "OK — пауза · BACK — закрыть",
+                            color = C.Text2, fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+}
+
+@Composable
+private fun ChannelListPanel(
+    channel: Channel,
+    curProg: Program?,
+    now: Long,
+    listChannels: List<Channel>,
+    listSel: Int,
+    listProgs: Map<Long, Program>,
+    listLoading: Boolean,
+    listGroupOpen: Boolean,
+    groupSel: Int,
+    listGroupId: Long?,
+    groupEntries: List<Triple<Long?, String, Int>>,
+    listState: LazyListState,
+    groupState: LazyListState,
+) {
+        val curGroupName = groupEntries.firstOrNull { it.first == listGroupId }?.second ?: "Каналы"
+        val selCh = listChannels.getOrNull(listSel) ?: channel
+        val selProg = listProgs[selCh.id] ?: if (selCh.id == channel.id) curProg else null
+        Row(Modifier.fillMaxSize()) {
+            // плашка слева внизу: что играет (превью выбранного канала)
+            // плашка слева: описание выделенной передачи на всю высоту окна
+            Column(
+                Modifier.weight(1f).fillMaxHeight().padding(start = 24.dp, top = 20.dp, bottom = 12.dp)
+            ) {
+                if (!listLoading) {
+                    val desc = selProg?.desc.orEmpty().trim()
+                    if (desc.isNotEmpty()) Column(
+                        Modifier
+                            .fillMaxHeight()
+                            .width(440.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(C.Panel.copy(alpha = 0.92f))
+                            .border(1.dp, C.Border, RoundedCornerShape(14.dp))
+                            .verticalScroll(rememberScrollState())
+                            .padding(22.dp)
+                    ) {
+                        Text(
+                            desc,
+                            color = C.Text, fontSize = 16.sp, lineHeight = 23.sp
+                        )
+                    }
+                }
+            }
+            // список справа: каналы группы или сами группы
+            Column(
+                Modifier
+                    .width(480.dp)
+                    .fillMaxHeight()
+                    .background(C.Panel.copy(alpha = 0.94f))
+                    .padding(top = 20.dp, bottom = 12.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (listGroupOpen) "Группы каналов" else curGroupName,
+                        color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        if (listGroupOpen) "${groupEntries.size}" else "${listChannels.size}",
+                        color = C.Text2, fontSize = 14.sp
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                if (listLoading) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Dots() }
+                } else if (listGroupOpen) {
+                    LazyColumn(state = groupState, modifier = Modifier.fillMaxSize()) {
+                        itemsIndexed(groupEntries, key = { _, g -> g.first ?: 0L }) { i, g ->
+                            val focused = i == groupSel
+                            val active = g.first == listGroupId
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (focused) C.Accent else Color.Transparent)
+                                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    g.second,
+                                    color = if (focused) C.OnAccent else C.Text,
+                                    fontSize = 17.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    "${g.third}",
+                                    color = if (focused) C.OnAccent.copy(alpha = 0.8f) else C.Text2,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                        itemsIndexed(listChannels, key = { _, ch -> ch.id }) { i, ch ->
+                            val focused = i == listSel
+                            val playing = ch.id == channel.id
+                            val p = listProgs[ch.id]
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (focused) C.Accent else Color.Transparent)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Logo(ch.logo, 40.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    ch.num.toString(),
+                                    color = if (focused) C.OnAccent else C.Text2, fontSize = 13.sp,
+                                    modifier = Modifier.width(34.dp)
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        ch.name,
+                                        color = if (focused) C.OnAccent else C.Text,
+                                        fontSize = 17.sp,
+                                        fontWeight = if (playing || focused) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        p?.title ?: "Нет программы передач",
+                                        color = if (focused) C.OnAccent.copy(alpha = 0.85f) else C.Text2,
+                                        fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (p != null) {
+                                        Spacer(Modifier.height(4.dp))
+                                        val frac = if (p.end > p.start) ((now - p.start).toFloat() / (p.end - p.start)).coerceIn(0f, 1f) else 0f
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                Modifier.weight(1f).height(3.dp)
+                                                    .clip(RoundedCornerShape(2.dp))
+                                                    .background(if (focused) C.OnAccent.copy(alpha = 0.35f) else C.PanelHi)
+                                            ) {
+                                                Box(
+                                                    Modifier.fillMaxWidth(frac).height(3.dp)
+                                                        .background(if (focused) C.OnAccent else C.Accent)
+                                                )
+                                            }
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                fmtTimeRange(p.start, p.end),
+                                                color = if (focused) C.OnAccent.copy(alpha = 0.85f) else C.Text2,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                }
+                                if (playing) Text("●", color = if (focused) C.OnAccent else C.Accent, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (listGroupOpen) "◄ ► — к каналам · OK — выбрать группу · BACK — назад"
+                    else "◄ — группы · OK — смотреть · удерж. OK — описание · BACK — закрыть",
+                    color = C.Text2.copy(alpha = 0.65f), fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                )
+            }
+        }
 }
 
 /** Кнопка-плашка в подсказке по кнопкам пульта. */
