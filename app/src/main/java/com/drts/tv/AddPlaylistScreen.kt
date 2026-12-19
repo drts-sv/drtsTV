@@ -247,7 +247,10 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
             Spacer(Modifier.height(18.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (mode != "FILE") {
-                    Button(
+                    FocusButton(
+                        text = "Проверить и добавить",
+                        primary = true,
+                        enabled = !syncing,
                         onClick = {
                             localError = null
                             if (mode == "LINK") {
@@ -259,21 +262,11 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                                 else { focusManager.clearFocus(); model.addXtream(host.trim(), user.trim(), pass.trim()) }
                             }
                         },
-                        enabled = !syncing,
-                        colors = ButtonDefaults.buttonColors(containerColor = C.Accent, contentColor = C.OnAccent),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("Проверить и добавить", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                    )
                     Spacer(Modifier.width(12.dp))
                 }
                 if (onBack != null) {
-                    Button(
-                        onClick = onBack,
-                        enabled = !syncing,
-                        colors = ButtonDefaults.buttonColors(containerColor = C.Panel2, contentColor = C.Text),
-                        shape = RoundedCornerShape(10.dp)
-                    ) { Text("Назад", fontSize = 16.sp) }
+                    FocusButton(text = "Назад", enabled = !syncing, onClick = onBack)
                 }
                 Spacer(Modifier.width(16.dp))
                 (localError ?: model.syncError)?.let { err ->
@@ -298,12 +291,12 @@ private fun ModeChip(text: String, active: Boolean, onClick: () -> Unit) {
             .clip(RoundedCornerShape(10.dp))
             .background(if (active) C.Accent else C.Panel)
             .then(if (focused) Modifier.border(2.dp, C.Accent, RoundedCornerShape(10.dp)) else Modifier)
+            .onFocusChanged { focused = it.isFocused }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick,
             )
-            .onFocusChanged { focused = it.isFocused }
             .padding(horizontal = 18.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -336,13 +329,13 @@ private fun FocusButton(
                 if (focused) Modifier.border(2.dp, if (primary) Color.White else C.Accent, RoundedCornerShape(10.dp))
                 else Modifier
             )
+            .onFocusChanged { focused = it.isFocused }
             .clickable(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick,
             )
-            .onFocusChanged { focused = it.isFocused }
             .padding(horizontal = 18.dp, vertical = 12.dp),
     ) {
         Text(text, color = if (!enabled) C.Text2 else if (primary) C.OnAccent else C.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)

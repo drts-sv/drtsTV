@@ -1,7 +1,9 @@
 package com.drts.tv
 
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,6 +12,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -23,20 +27,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Job
@@ -52,6 +58,7 @@ private fun fmtUpd(ms: Long): String =
     if (ms > 0) SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(ms)) else "не загружался"
 
 /** Настройки: разделы слева (Плейлист и EPG / Оформление / Помощь), карточки справа. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
     val focus = remember { FocusRequester() }
@@ -59,9 +66,15 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
     var row by remember { mutableIntStateOf(0) }
     var sub by remember { mutableIntStateOf(0) }
     var inRail by remember { mutableStateOf(false) }
-    var win by remember { mutableStateOf<String?>(null) }   // "playlists" | "epg" | "epg_custom"
+    var win by remember { mutableStateOf<String?>(null) }   // "playlists" | "epg" | "epg_custom" | "check" | "clock"
+    var winSel by remember { mutableIntStateOf(0) }          // выбранный пункт в окне
     var confirmDel by remember { mutableStateOf<Long?>(null) }
     var showHelp by remember { mutableStateOf(false) }
+    // фокус на корневой Box настроек: держим им управление, пока не открыто окно (win != null)
+    var rootFocus by remember { mutableStateOf(false) }
+    // до какого времени (uptimeMillis) глотать OK: KeyUp той же кнопки приходит уже внутрь нового окна
+    var okLock by remember { mutableStateOf(0L) }
+    val vis = remember { List(8) { BringIntoViewRequester() } }
 
     val sections = listOf(
         "Плейлист и EPG" to "источники, обновление",
@@ -74,40 +87,144 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
         else -> listOf("help")
     }
 
+    // ---------- проверка каналов: состояние живёт здесь, окно только рисует ----------
+    val chScope = rememberCoroutineScope()
+    var chRunning by remember { mutableStateOf(false) }
+    var chStarted by remember { mutableStateOf(false) }
+    var chDone by remember { mutableIntStateOf(0) }
+    var chTotal by remember { mutableIntStateOf(0) }
+    var chOk by remember { mutableIntStateOf(0) }
+    var chBad by remember { mutableStateOf<List<ChannelCheck.Bad>>(emptyList()) }
+    var chJob by remember { mutableStateOf<Job?>(null) }
+
+    fun checkToggle() {
+        if (chRunning) { chJob?.cancel(); chJob = null; chRunning = false; return }
+        val list = model.channels
+        if (list.isEmpty()) return
+        chStarted = true; chRunning = true; chDone = 0; chOk = 0; chBad = emptyList(); chTotal = list.size
+        val ua = model.streamUa()
+        chJob = chScope.launch {
+            try {
+                ChannelCheck.run(list, ua) { d, t, o, b -> chDone = d; chTotal = t; chOk = o; chBad = b }
+            } finally {
+                chRunning = false
+            }
+        }
+    }
+    DisposableEffect(Unit) { onDispose { chJob?.cancel() } }
+
     fun periodCycle(dir: Int) {
         val opts = listOf(1, 3, 6, 12, 24, 0)
         val i = opts.indexOf(model.epgPeriodHours).let { if (it < 0) 0 else it }
         model.setEpgPeriod(opts[((i + dir) % opts.size + opts.size) % opts.size])
     }
 
+    // ---------- окна: пункт выбираем по индексу, без Compose-фокуса и clickable ----------
+    fun openWin(name: String) {
+        winSel = when (name) {
+            "playlists" -> model.playlists.indexOfFirst { it.id == model.active?.id }.let { if (it < 0) 0 else it }
+            "epg" -> EPG_SOURCES.indexOfFirst { it.key == model.epgSource }.coerceAtLeast(0)
+            "clock" -> model.clockMode
+            else -> 0
+        }
+        okLock = SystemClock.uptimeMillis() + 350
+        win = name
+        android.util.Log.d("drtsTV", "win=$name sel=$winSel")
+    }
+
+    fun winCount(): Int = when (win) {
+        "playlists" -> model.playlists.size + 2
+        "epg" -> EPG_SOURCES.size
+        "clock" -> CLOCK_MODES.size
+        "check" -> 2
+        else -> 0
+    }
+
+    fun winOk() {
+        okLock = SystemClock.uptimeMillis() + 350
+        val sel = winSel
+        when (win) {
+            "playlists" -> {
+                val pls = model.playlists
+                when {
+                    sel < pls.size -> { model.loadPlaylist(pls[sel]); confirmDel = null; win = null }
+                    sel == pls.size -> { confirmDel = null; win = null; onAdd() }
+                    else -> {
+                        val act = model.active
+                        if (act != null) {
+                            if (confirmDel == act.id) { confirmDel = null; model.deletePlaylist(act); win = null }
+                            else confirmDel = act.id
+                        }
+                    }
+                }
+            }
+            "epg" -> {
+                val src = EPG_SOURCES.getOrNull(sel)
+                if (src != null) {
+                    if (src.key == "custom") { winSel = 0; win = "epg_custom" } else { model.chooseEpgSource(src.key); win = null }
+                }
+            }
+            "clock" -> {
+                model.applyClockMode(sel)
+                win = null
+                inRail = false
+                row = 0
+            }
+            "check" -> if (sel == 0) checkToggle() else win = null
+        }
+    }
+
     fun ok() {
         when (rows.getOrNull(row) ?: return) {
-            "pl" -> if (sub == 1) model.active?.let { model.sync(it) } else win = "playlists"
-            "add" -> onAdd()
-            "epg" -> if (sub == 1) model.refreshEpg() else win = "epg"
+            "pl" -> if (sub == 1) model.active?.let { model.sync(it) } else openWin("playlists")
+            "add" -> { okLock = SystemClock.uptimeMillis() + 350; confirmDel = null; win = null; onAdd() }
+            "epg" -> if (sub == 1) model.refreshEpg() else openWin("epg")
             "period" -> periodCycle(1)
             "autostart" -> model.toggleAutoStart()
-            "check" -> win = "check"
-            "clock" -> model.cycleClock(1)
+            "check" -> openWin("check")
+            "clock" -> openWin("clock")
             "theme" -> {}
             "help" -> showHelp = true
         }
     }
 
     LaunchedEffect(Unit) { focus.requestFocus() }
+    // Страховка от потери фокуса: при входе поверх плеера и после закрытия окон D-pad может
+    // остаться у PlayerView под настройками — тогда стрелки «не работают». Добиваемся фокуса, пока его нет.
+    LaunchedEffect(win, showHelp) {
+        if (win != null || showHelp) return@LaunchedEffect
+        repeat(40) {
+            if (rootFocus) return@LaunchedEffect
+            try { focus.requestFocus() } catch (_: Exception) {}
+            delay(250)
+        }
+    }
     DisposableEffect(win, showHelp) {
         val token = BackHub.push {
             when {
                 showHelp -> showHelp = false
                 win == "epg_custom" -> win = "epg"
+                win == "check" && chRunning -> { chJob?.cancel(); chJob = null; chRunning = false; win = null }
                 win != null -> win = null
                 else -> onBack()
             }
         }
         onDispose { BackHub.remove(token) }
     }
-    LaunchedEffect(section) { row = 0; sub = 0; inRail = false }
+    // смена раздела: строку сбрасываем, но из списка разделов (inRail) не выходим —
+    // иначе при переходе в «Оформление» фокус сразу проваливается в карточку часов
+    LaunchedEffect(section) { row = 0; sub = 0 }
     LaunchedEffect(win) { if (win == null) { try { focus.requestFocus() } catch (_: Exception) {} } }
+    // окно проверки закрыли — прогон останавливаем
+    LaunchedEffect(win) {
+        if (win != "check" && chJob != null) { chJob?.cancel(); chJob = null; chRunning = false }
+    }
+    // выбранная карточка всегда видна в прокрутке (проверка каналов не обрезается)
+    LaunchedEffect(section, row, inRail) {
+        if (inRail) return@LaunchedEffect
+        withFrameNanos { }
+        try { vis.getOrNull(row)?.bringIntoView() } catch (_: Exception) {}
+    }
 
     val plLast = model.playlists.firstOrNull { it.id == model.active?.id }?.updatedAt ?: 0L
     val chCount = model.groupStats.total
@@ -118,58 +235,87 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
         Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(C.Bg, C.Bg2)))
+            .onFocusChanged { rootFocus = it.isFocused }
             .focusRequester(focus)
             .focusable()
             .onPreviewKeyEvent { ev ->
-                if (win != null || showHelp) return@onPreviewKeyEvent false
-                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (ev.nativeKeyEvent.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_UP -> {
-                        if (inRail) {
-                            section = (section - 1 + sections.size) % sections.size
-                        } else if (row == 0) inRail = true else { row -= 1; sub = 0 }
-                        confirmDel = null
-                        true
-                    }
-                    KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (inRail) section = (section + 1) % sections.size
-                        else if (row < rows.lastIndex) { row += 1; sub = 0 }
-                        true
-                    }
-                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if (sub == 1) sub = 0
-                        else if (!inRail) {
-                            when (rows.getOrNull(row)) {
-                                "period" -> periodCycle(-1)
-                                "clock" -> model.cycleClock(-1)
-                                "autostart" -> model.toggleAutoStart()
-                                else -> inRail = true
-                            }
+                val now = SystemClock.uptimeMillis()
+                val code = ev.nativeKeyEvent.keyCode
+                val okKey = code == KeyEvent.KEYCODE_DPAD_CENTER ||
+                    code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_BUTTON_A
+                // OK, которым только что открыли окно: его KeyUp приходит уже внутрь окна и
+                // clickable срабатывает без нажатия (окно тут же закрывается) — глотаем «хвост»
+                if (okKey && now < okLock) return@onPreviewKeyEvent true
+                if (showHelp) return@onPreviewKeyEvent false
+                if (win != null) {
+                    // своё окно с полем ввода — там работает обычный Compose-фокус
+                    if (win == "epg_custom") return@onPreviewKeyEvent false
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent true
+                    val n = winCount()
+                    when (code) {
+                        KeyEvent.KEYCODE_DPAD_UP -> { winSel = (winSel - 1).coerceAtLeast(0); true }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> { winSel = (winSel + 1).coerceAtMost((n - 1).coerceAtLeast(0)); true }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            if (win == "clock" && n > 0) winSel = (winSel - 1 + n) % n
+                            else if (win == "check") winSel = 0
+                            true
                         }
-                        true
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            if (win == "clock" && n > 0) winSel = (winSel + 1) % n
+                            else if (win == "check") winSel = 1
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> { winOk(); true }
+                        else -> true
                     }
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (inRail) { inRail = false; true }
-                        else {
-                            when (rows.getOrNull(row)) {
-                                "pl", "epg" -> sub = 1
-                                "period" -> periodCycle(1)
-                                "clock" -> model.cycleClock(1)
-                                "autostart" -> model.toggleAutoStart()
-                                else -> {}
+                } else {
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (code) {
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            if (inRail) {
+                                section = (section - 1 + sections.size) % sections.size
+                            } else if (row == 0) inRail = true else { row -= 1; sub = 0 }
+                            confirmDel = null
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            if (inRail) section = (section + 1) % sections.size
+                            else if (row < rows.lastIndex) { row += 1; sub = 0 }
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            if (sub == 1) sub = 0
+                            else if (!inRail) {
+                                when (rows.getOrNull(row)) {
+                                    "period" -> periodCycle(-1)
+                                    "autostart" -> model.toggleAutoStart()
+                                    else -> inRail = true
+                                }
                             }
                             true
                         }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            if (inRail) { /* из списка разделов выходим только по OK */ }
+                            else {
+                                when (rows.getOrNull(row)) {
+                                    "pl", "epg" -> sub = 1
+                                    "period" -> periodCycle(1)
+                                    "autostart" -> model.toggleAutoStart()
+                                    else -> {}
+                                }
+                            }
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
+                            if (inRail) inRail = false else ok()
+                            true
+                        }
+                        else -> false
                     }
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
-                        if (inRail) inRail = false else ok()
-                        true
-                    }
-                    else -> false
                 }
             }
     ) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 56.dp, vertical = 26.dp)) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 56.dp, vertical = 20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("drtsTV", color = C.Accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.width(14.dp))
@@ -212,7 +358,10 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                     when (section) {
                         0 -> {
                             GroupTitle("Плейлист")
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 SettingCard(
                                     modifier = Modifier.weight(1f),
                                     title = model.active?.let {
@@ -227,16 +376,19 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                             }
                             Spacer(Modifier.height(8.dp))
                             SettingCard(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[1]),
                                 title = "Добавить плейлист…",
                                 hint = "файл .m3u/.m3u8 или ссылка (вставка из буфера, мастер по частям)",
                                 focused = !inRail && row == 1,
                                 trailing = "OK",
                             )
 
-                            Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(12.dp))
                             GroupTitle("Телепрограмма")
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                Modifier.fillMaxWidth().bringIntoViewRequester(vis[2]),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 SettingCard(
                                     modifier = Modifier.weight(1f),
                                     title = "Источник · ${model.epgSourceTitle()}",
@@ -249,26 +401,26 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                             }
                             Spacer(Modifier.height(8.dp))
                             SettingCard(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[3]),
                                 title = "Обновлять автоматически",
                                 hint = "последнее обновление ${fmtUpd(model.epgUpdatedAt)}",
                                 focused = !inRail && row == 3,
                                 trailing = "◄ " + (if (model.epgPeriodHours == 0) "вручную" else "каждые ${model.epgPeriodHours} ч") + " ►",
                             )
 
-                            Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(12.dp))
                             GroupTitle("Запуск")
                             SettingCard(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[4]),
                                 title = "Запускать последний канал при старте",
                                 focused = !inRail && row == 4,
                                 trailing = if (model.autoStartLast) "вкл" else "выкл",
                             )
 
-                            Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(12.dp))
                             GroupTitle("Каналы")
                             SettingCard(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[5]),
                                 title = "Проверка каналов",
                                 hint = "пройти по всем каналам и найти нерабочие (поток + первый сегмент)",
                                 focused = !inRail && row == 5,
@@ -278,15 +430,15 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                         1 -> {
                             GroupTitle("Экран")
                             SettingCard(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
                                 title = "Часы на экране воспроизведения",
-                                hint = "правый верхний угол",
+                                hint = "OK — примеры и выбор",
                                 focused = !inRail && row == 0,
-                                trailing = "◄ ${CLOCK_MODES.getOrElse(model.clockMode) { CLOCK_MODES[1] }} ►",
+                                trailing = CLOCK_MODES.getOrElse(model.clockMode) { CLOCK_MODES[1] } + " ›",
                             )
                             Spacer(Modifier.height(8.dp))
                             SettingCard(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[1]),
                                 title = "Тема оформления",
                                 hint = "стиль гида и плеера",
                                 focused = !inRail && row == 1,
@@ -296,7 +448,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                         else -> {
                             GroupTitle("Пульт")
                             SettingCard(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
                                 title = "Кнопки пульта в плеере и в гиде",
                                 hint = "OK / BACK / ▲▼ / ◄► — полная подсказка",
                                 focused = !inRail && row == 0,
@@ -315,21 +467,15 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
 
         // ---------- окна ----------
         when (win) {
-            "playlists" -> PlaylistsWindow(
-                model = model,
-                confirmDel = confirmDel,
-                onConfirm = { confirmDel = it },
-                onAdd = { win = null; onAdd() },
-                onClose = { win = null; confirmDel = null },
-                onPicked = { win = null; confirmDel = null },
+            "playlists" -> PlaylistsWindow(model = model, sel = winSel, confirmDel = confirmDel)
+            "epg" -> EpgWindow(model = model, sel = winSel)
+            "epg_custom" -> EpgCustomWindow(model, onClose = { winSel = 0; okLock = SystemClock.uptimeMillis() + 350; win = "epg" })
+            "check" -> CheckWindow(
+                model = model, sel = winSel,
+                running = chRunning, started = chStarted,
+                done = chDone, total = chTotal, okN = chOk, bad = chBad,
             )
-            "epg" -> EpgWindow(
-                model = model,
-                onCustom = { win = "epg_custom" },
-                onClose = { win = null },
-            )
-            "epg_custom" -> EpgCustomWindow(model, onClose = { win = "epg" })
-            "check" -> CheckWindow(model, onClose = { win = null })
+            "clock" -> ClockWindow(model = model, sel = winSel)
         }
         if (showHelp) RemoteHelpOverlay()
     }
@@ -340,7 +486,7 @@ private fun GroupTitle(text: String) {
     Text(
         text.uppercase(Locale("ru")),
         color = C.Text2, fontSize = 11.sp, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(start = 2.dp, bottom = 6.dp)
+        modifier = Modifier.padding(start = 2.dp, bottom = 5.dp)
     )
 }
 
@@ -357,13 +503,13 @@ private fun SettingCard(
             .clip(RoundedCornerShape(12.dp))
             .background(if (focused) C.Panel2 else C.Panel)
             .then(if (focused) Modifier.border(2.dp, C.Accent, RoundedCornerShape(12.dp)) else Modifier)
-            .padding(horizontal = 18.dp, vertical = 11.dp),
+            .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(
                 title,
-                color = if (focused) C.Text else C.Text,
+                color = C.Text,
                 fontSize = 17.sp, fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis
             )
@@ -429,24 +575,11 @@ fun RefreshGlyph(color: Color, size: Dp = 22.dp) {
     }
 }
 
-/** Окно: список плейлистов — выбрать, удалить, добавить. */
+/** Окно: список плейлистов — выбрать, удалить, добавить. Пункт выбирает SettingsScreen (sel). */
 @Composable
-private fun PlaylistsWindow(
-    model: AppModel,
-    confirmDel: Long?,
-    onConfirm: (Long?) -> Unit,
-    onAdd: () -> Unit,
-    onClose: () -> Unit,
-    onPicked: () -> Unit,
-) {
-    val activeFr = remember { FocusRequester() }
+private fun PlaylistsWindow(model: AppModel, sel: Int, confirmDel: Long?) {
     val playlists = model.playlists
     val act = model.active
-    LaunchedEffect(Unit) {
-        delay(150)
-        try { activeFr.requestFocus() } catch (_: Exception) {}
-    }
-
     Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
         Column(
             Modifier
@@ -454,10 +587,10 @@ private fun PlaylistsWindow(
                 .heightIn(max = 660.dp)
                 .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
                 .border(1.dp, C.Border, RoundedCornerShape(16.dp))
-                .padding(horizontal = 26.dp, vertical = 20.dp)
+                .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Text("Плейлисты", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 playlists.forEachIndexed { i, p ->
                     val on = p.id == act?.id
@@ -466,26 +599,21 @@ private fun PlaylistsWindow(
                         hint = "${p.kind} · обновлён ${fmtUpd(p.updatedAt)}" +
                             if (p.url.isNotBlank()) " · " + maskUrl(p.url) else "",
                         trailing = if (on) "✓" else null,
-                        focusRequester = if (on || (act == null && i == 0)) activeFr else null,
-                        onClick = { model.loadPlaylist(p); onPicked() },
+                        focused = sel == i,
                     )
                 }
                 WinRow(
                     title = "Добавить плейлист…",
                     hint = "файл .m3u/.m3u8 или ссылка",
-                    trailing = "›",
-                    focusRequester = if (playlists.isEmpty()) activeFr else null,
-                    onClick = onAdd,
+                    trailing = "OK",
+                    focused = sel == playlists.size,
                 )
                 WinRow(
                     title = if (act != null && confirmDel == act.id) "Нажмите ещё раз — УДАЛИТЬ «${act.name}»"
                     else "Удалить активный плейлист",
                     hint = act?.name ?: "",
                     danger = true,
-                    onClick = {
-                        if (act == null) return@WinRow
-                        if (confirmDel == act.id) { onConfirm(null); model.deletePlaylist(act) } else onConfirm(act.id)
-                    },
+                    focused = sel == playlists.size + 1,
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -504,14 +632,7 @@ private fun maskUrl(u: String): String {
 
 /** Окно: выбор источника телепрограммы. */
 @Composable
-private fun EpgWindow(model: AppModel, onCustom: () -> Unit, onClose: () -> Unit) {
-    val curFr = remember { FocusRequester() }
-    val curIdx = EPG_SOURCES.indexOfFirst { it.key == model.epgSource }.coerceAtLeast(0)
-    LaunchedEffect(Unit) {
-        delay(150)
-        try { curFr.requestFocus() } catch (_: Exception) {}
-    }
-
+private fun EpgWindow(model: AppModel, sel: Int) {
     Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
         Column(
             Modifier
@@ -519,21 +640,18 @@ private fun EpgWindow(model: AppModel, onCustom: () -> Unit, onClose: () -> Unit
                 .heightIn(max = 660.dp)
                 .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
                 .border(1.dp, C.Border, RoundedCornerShape(16.dp))
-                .padding(horizontal = 26.dp, vertical = 20.dp)
+                .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Text("Источник телепрограммы", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 EPG_SOURCES.forEachIndexed { i, src ->
                     val desc = if (src.key == "custom" && model.epgCustom.isNotBlank()) model.epgCustom else src.desc
                     WinRow(
                         title = src.label + if (src.key == "epg2") "  ·  по умолчанию" else "",
                         hint = desc,
-                        trailing = if (src.key == model.epgSource) "✓" else if (src.key == "custom") "OK" else null,
-                        focusRequester = if (i == curIdx) curFr else null,
-                        onClick = {
-                            if (src.key == "custom") onCustom() else { model.chooseEpgSource(src.key); onClose() }
-                        },
+                        trailing = if (src.key == model.epgSource) "✓" else if (src.key == "custom") "›" else null,
+                        focused = sel == i,
                     )
                 }
             }
@@ -543,17 +661,101 @@ private fun EpgWindow(model: AppModel, onCustom: () -> Unit, onClose: () -> Unit
     }
 }
 
-/** Окно: свой адрес XMLTV. */
+/** Окно: часы — примеры отображения, выбор ◄ ►, OK — применить и вернуться в «Оформление». */
+@Composable
+private fun ClockWindow(model: AppModel, sel: Int) {
+    Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier
+                .width(860.dp)
+                .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                .padding(horizontal = 24.dp, vertical = 18.dp)
+        ) {
+            Text("Часы на экране", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Так часы выглядят в правом верхнем углу при просмотре канала",
+                color = C.Text2, fontSize = 13.sp
+            )
+            Spacer(Modifier.height(12.dp))
+            CLOCK_MODES.forEachIndexed { i, name ->
+                val on = i == sel
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (on) C.Panel else Color.Transparent)
+                        .then(if (on) Modifier.border(2.dp, C.Accent, RoundedCornerShape(10.dp)) else Modifier)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        name,
+                        color = C.Text, fontSize = 16.sp,
+                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (i == model.clockMode) {
+                        Text("сейчас", color = C.Text2, fontSize = 12.sp)
+                        Spacer(Modifier.width(14.dp))
+                    }
+                    ClockSample(i)
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text("◄ ► — выбрать   OK — применить и вернуться   BACK — без изменений",
+                color = C.Text2.copy(alpha = 0.7f), fontSize = 12.sp)
+        }
+    }
+}
+
+/** Пример вида часов (как в плеере): 0 — выкл, 1 — вкл (плашка), 2 — на фоне, 3 — без фона, в обводке. */
+@Composable
+private fun ClockSample(mode: Int) {
+    Box(
+        Modifier
+            .size(width = 168.dp, height = 54.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFF2C3138)),
+        contentAlignment = Alignment.Center
+    ) {
+        when (mode) {
+            0 -> Text("пусто", color = C.Text2.copy(alpha = 0.6f), fontSize = 12.sp)
+            1, 2 -> {
+                val bg = if (mode == 2) Color.Black.copy(alpha = 0.78f) else Color.Black.copy(alpha = 0.42f)
+                val col = if (mode == 2) Color.White else Color.White.copy(alpha = 0.92f)
+                Text(
+                    "13:36", color = col, fontSize = 20.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(bg)
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+            else -> Box {
+                val base = TextStyle(
+                    color = Color.White.copy(alpha = 0.86f),
+                    fontSize = 20.sp, fontWeight = FontWeight.Medium
+                )
+                Text("13:36", style = base.copy(drawStyle = Stroke(width = 4f, join = StrokeJoin.Round)),
+                    color = Color.Black.copy(alpha = 0.85f))
+                Text("13:36", style = base)
+            }
+        }
+    }
+}
+
+/** Окно: свой адрес XMLTV (здесь работает обычный фокус Compose — поле ввода + кнопки). */
 @Composable
 private fun EpgCustomWindow(model: AppModel, onClose: () -> Unit) {
     var url by remember { mutableStateOf(model.epgCustom) }
     var err by remember { mutableStateOf<String?>(null) }
     val focus = remember { FocusRequester() }
+    var gotFocus by remember { mutableStateOf(false) }
     val cb = LocalClipboardManager.current
-    LaunchedEffect(Unit) {
-        delay(150)
-        try { focus.requestFocus() } catch (_: Exception) {}
-    }
+    grabFocus(focus, gotFocus)
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = C.Text, unfocusedTextColor = C.Text,
@@ -569,7 +771,7 @@ private fun EpgCustomWindow(model: AppModel, onClose: () -> Unit) {
                 .width(900.dp)
                 .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
                 .border(1.dp, C.Border, RoundedCornerShape(16.dp))
-                .padding(horizontal = 26.dp, vertical = 20.dp)
+                .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Text("Свой источник телепрограммы", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(6.dp))
@@ -579,7 +781,7 @@ private fun EpgCustomWindow(model: AppModel, onClose: () -> Unit) {
                 value = url, onValueChange = { url = it; err = null },
                 singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
                 placeholder = { Text("http://epg.one/epg2.xml") },
-                modifier = Modifier.focusRequester(focus).fillMaxWidth()
+                modifier = Modifier.onFocusChanged { gotFocus = it.isFocused }.focusRequester(focus).fillMaxWidth()
             )
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -602,39 +804,13 @@ private fun EpgCustomWindow(model: AppModel, onClose: () -> Unit) {
     }
 }
 
-/** Окно: проверка каналов — прогон потоков (плейлист + первый сегмент), список нерабочих. */
+/** Окно: проверка каналов — только рисует состояние, прогон живёт в SettingsScreen. */
 @Composable
-private fun CheckWindow(model: AppModel, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var running by remember { mutableStateOf(false) }
-    var started by remember { mutableStateOf(false) }
-    var done by remember { mutableIntStateOf(0) }
-    var total by remember { mutableIntStateOf(0) }
-    var okN by remember { mutableIntStateOf(0) }
-    var bad by remember { mutableStateOf<List<ChannelCheck.Bad>>(emptyList()) }
-    var job by remember { mutableStateOf<Job?>(null) }
-    val startFr = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        delay(150)
-        try { startFr.requestFocus() } catch (_: Exception) {}
-    }
-    DisposableEffect(Unit) { onDispose { job?.cancel() } }
-
-    fun start() {
-        if (running) return
-        val list = model.channels
-        if (list.isEmpty()) return
-        started = true; running = true; done = 0; okN = 0; bad = emptyList(); total = list.size
-        val ua = model.streamUa()
-        job = scope.launch {
-            try {
-                ChannelCheck.run(list, ua) { d, t, o, b -> done = d; total = t; okN = o; bad = b }
-            } finally {
-                running = false
-            }
-        }
-    }
-
+private fun CheckWindow(
+    model: AppModel, sel: Int,
+    running: Boolean, started: Boolean,
+    done: Int, total: Int, okN: Int, bad: List<ChannelCheck.Bad>,
+) {
     Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
         Column(
             Modifier
@@ -642,7 +818,7 @@ private fun CheckWindow(model: AppModel, onClose: () -> Unit) {
                 .heightIn(max = 680.dp)
                 .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
                 .border(1.dp, C.Border, RoundedCornerShape(16.dp))
-                .padding(horizontal = 26.dp, vertical = 20.dp)
+                .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Text("Проверка каналов", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(4.dp))
@@ -686,38 +862,47 @@ private fun CheckWindow(model: AppModel, onClose: () -> Unit) {
             }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                WinButton(
+                WinBtn(
                     text = when { running -> "Остановить"; started -> "Повторить"; else -> "Начать проверку" },
                     primary = true,
-                    focusRequester = startFr,
-                ) {
-                    if (running) { job?.cancel(); running = false } else start()
-                }
+                    focused = sel == 0,
+                )
                 Spacer(Modifier.width(10.dp))
-                WinButton("Закрыть") { onClose() }
+                WinBtn(text = "Закрыть", focused = sel == 1)
                 Spacer(Modifier.width(14.dp))
-                Text("BACK — закрыть (идёт в фоне, пока окно открыто)", color = C.Text2.copy(alpha = 0.7f), fontSize = 12.sp)
+                Text("← → — кнопка   OK — нажать   BACK — закрыть (проверка идёт, пока окно открыто)",
+                    color = C.Text2.copy(alpha = 0.7f), fontSize = 12.sp)
             }
         }
     }
 }
 
-/** Строка окна: фокусируется и активируется пультом сама (clickable = фокус + OK). */
+/** Фокус-реквест для окна: на ТВ первый кадр может не отдать фокус — пробуем, пока он не придёт. */
+@Composable
+private fun grabFocus(fr: FocusRequester, hasFocus: Boolean, key: Any? = Unit) {
+    LaunchedEffect(hasFocus, key) {
+        if (hasFocus) return@LaunchedEffect
+        repeat(20) {
+            if (hasFocus) return@LaunchedEffect
+            try { fr.requestFocus() } catch (_: Exception) {}
+            delay(200)
+        }
+    }
+}
+
+/** Строка окна: рисуется по индексу (sel), фокуса Compose не требует. */
 @Composable
 private fun WinRow(
     title: String,
     hint: String = "",
     trailing: String? = null,
     danger: Boolean = false,
-    focusRequester: FocusRequester? = null,
-    onClick: () -> Unit,
+    focused: Boolean,
 ) {
-    var focused by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
             .padding(bottom = 6.dp)
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .clip(RoundedCornerShape(10.dp))
             .background(if (focused) C.Panel else Color.Transparent)
             .then(
@@ -727,12 +912,6 @@ private fun WinRow(
                     else -> Modifier
                 }
             )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            )
-            .onFocusChanged { focused = it.isFocused }
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -754,26 +933,43 @@ private fun WinRow(
     }
 }
 
+/** Кнопка окна без клика (рисуется по индексу sel). */
+@Composable
+private fun WinBtn(text: String, primary: Boolean = false, focused: Boolean) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (primary) C.Accent else C.Panel)
+            .then(
+                if (focused) Modifier.border(2.dp, if (primary) Color.White else C.Accent, RoundedCornerShape(10.dp))
+                else Modifier
+            )
+            .padding(horizontal = 18.dp, vertical = 11.dp),
+    ) {
+        Text(text, color = if (primary) C.OnAccent else C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** Кнопка с фокусом Compose (clickable) — для окна с полем ввода. */
 @Composable
 private fun WinButton(
     text: String,
     primary: Boolean = false,
-    focusRequester: FocusRequester? = null,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     Box(
         Modifier
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .clip(RoundedCornerShape(10.dp))
             .background(if (primary) C.Accent else C.Panel)
+            // onFocusChanged должен идти ДО clickable: он смотрит на focus-target ниже по цепочке
+            .onFocusChanged { focused = it.isFocused }
             .then(if (focused) Modifier.border(2.dp, if (primary) Color.White else C.Accent, RoundedCornerShape(10.dp)) else Modifier)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick,
             )
-            .onFocusChanged { focused = it.isFocused }
             .padding(horizontal = 18.dp, vertical = 11.dp),
     ) {
         Text(text, color = if (primary) C.OnAccent else C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
