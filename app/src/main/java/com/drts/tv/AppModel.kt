@@ -28,11 +28,15 @@ import kotlinx.coroutines.withContext
 val CLOCK_MODES = listOf("выкл", "вкл", "на фоне", "без фона (белые в обводке)")
 
 /** Варианты списков EPG (выбор в настройках). */
-data class EpgSrc(val key: String, val label: String, val url: String)
+data class EpgSrc(val key: String, val label: String, val desc: String, val url: String)
 val EPG_SOURCES = listOf(
-    EpgSrc("doas", "iptvx.one — бесплатный (2–3 дня, doas.top)", "https://doas.top/epg.xml.gz"),
-    EpgSrc("epgx", "epgx.net — бесплатный (2–3 дня)", "https://epgx.net/epg.xml.gz"),
-    EpgSrc("playlist", "из плейлиста (url-tvg)", ""),
+    EpgSrc("epg2", "epg.one · epg2.xml", "упрощённый · прямоугольные иконки, прозрачный фон", "http://epg.one/epg2.xml"),
+    EpgSrc("epg2gz", "epg.one · epg2.xml.gz", "полный · прямоугольные пиконы, прозрачный фон", "http://epg.one/epg2.xml.gz"),
+    EpgSrc("epggz", "epg.one · epg.xml.gz", "полный · квадратные пиконы, тёмный фон", "http://epg.one/epg.xml.gz"),
+    EpgSrc("epgxml", "epg.one · epg.xml", "упрощённый · квадратные иконки, тёмный фон", "http://epg.one/epg.xml"),
+    EpgSrc("pp", "epg.one · pp.xml.gz", "спецсборка для Perfect Player и ProgTV", "http://epg.one/pp.xml.gz"),
+    EpgSrc("playlist", "из плейлиста (url-tvg)", "адрес телепрограммы берётся из плейлиста", ""),
+    EpgSrc("custom", "свой источник", "URL введён вручную", ""),
 )
 
 /** Состояние приложения: плейлисты, группы, каналы, синхронизация. */
@@ -75,15 +79,32 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     fun setEpgPeriod(h: Int) { epgPeriodHours = h; prefs.edit().putInt("epg_period_h", h).apply() }
 
     /** Выбранный список EPG (см. EPG_SOURCES). */
-    var epgSource by mutableStateOf(prefs.getString("epg_source", "doas") ?: "doas"); private set
+    var epgSource by mutableStateOf(prefs.getString("epg_source", "epg2") ?: "epg2"); private set
+    /** Свой адрес XMLTV (для epgSource == "custom"). */
+    var epgCustom by mutableStateOf(prefs.getString("epg_custom", "") ?: ""); private set
+    /** Когда телепрограмма обновлялась в последний раз (0 — ни разу). */
+    var epgUpdatedAt by mutableStateOf(prefs.getLong("epg_updated_at", 0L)); private set
+
     fun chooseEpgSource(key: String) {
         epgSource = key
         prefs.edit().putString("epg_source", key).putString("epg_applied", key).apply()
         refreshEpg()
     }
+    fun applyEpgCustom(url: String) {
+        epgCustom = url.trim()
+        epgSource = "custom"
+        prefs.edit().putString("epg_custom", epgCustom).putString("epg_source", "custom").putString("epg_applied", "custom").apply()
+        refreshEpg()
+    }
     fun epgUrlFor(pl: Playlist): String {
+        if (epgSource == "custom") return epgCustom
         val src = EPG_SOURCES.firstOrNull { it.key == epgSource }
         return if (src == null || src.url.isEmpty()) pl.epgUrl else src.url
+    }
+    /** Заголовок выбранного источника для настроек. */
+    fun epgSourceTitle(): String {
+        if (epgSource == "custom") return epgCustom.ifBlank { "свой источник" }
+        return EPG_SOURCES.firstOrNull { it.key == epgSource }?.label ?: epgSource
     }
 
     // Плеер живёт всё время работы приложения: при выходе в гид звук текущего канала продолжает играть.
@@ -294,12 +315,15 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
             syncStage = "Загрузка плейлиста…"
             try {
                 val stats = withContext(Dispatchers.IO) {
-                    Sync.sync(app, pl) { st ->
+                    val plEpg = if (pl.epgUrl.isBlank() || epgSource != "playlist") pl.copy(epgUrl = epgUrlFor(pl)) else pl
+                    Sync.sync(app, plEpg) { st ->
                         scope.launch(Dispatchers.Main) { syncStage = st }
                     }
                 }
                 android.util.Log.i("drtsTV", "sync ok: channels=${stats.channels} groups=${stats.groups} programs=${stats.programs} epgErr=${stats.epgError}")
-                prefs.edit().putLong("epg_updated_at", System.currentTimeMillis()).apply()
+                val nowUp = System.currentTimeMillis()
+                prefs.edit().putLong("epg_updated_at", nowUp).apply()
+                epgUpdatedAt = nowUp
                 epgVersion += 1
                 syncStage = null
                 val pls = withContext(Dispatchers.IO) { db.playlists() }
@@ -333,7 +357,9 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
                         }
                     }
                 }
-                prefs.edit().putLong("epg_updated_at", System.currentTimeMillis()).apply()
+                val nowUp = System.currentTimeMillis()
+                prefs.edit().putLong("epg_updated_at", nowUp).apply()
+                epgUpdatedAt = nowUp
                 epgVersion += 1
                 android.util.Log.i("drtsTV", "epg refresh ok: programs=$n")
             } catch (e: Exception) {
