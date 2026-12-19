@@ -133,7 +133,6 @@ fun PlayerOverlay(
     onOpenSettings: () -> Unit = {},
     onClose: () -> Unit = {},
 ) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
     val focus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
 
@@ -194,13 +193,15 @@ fun PlayerOverlay(
     val groupState = rememberLazyListState()
 
     // пункты меню групп: null — все каналы, -1 — избранное, далее группы плейлиста
-    val groupEntries: List<Triple<Long?, String, Int>> =
+    // (список пересобирается только при смене состава групп/счётчиков, а не на каждую рекомпозицию)
+    val groupEntries: List<Triple<Long?, String, Int>> = remember(model.groups, model.groupStats) {
         listOf(
             Triple<Long?, String, Int>(null, "Все каналы", model.groupStats.total),
             Triple<Long?, String, Int>(-1L, "Избранное", model.groupStats.favorites),
         ) + model.groups.map { g ->
             Triple<Long?, String, Int>(g.id, g.name, model.groupStats.perGroup[g.id] ?: 0)
         }
+    }
 
     val player = remember { model.ensurePlayer() }
 
@@ -409,19 +410,19 @@ fun PlayerOverlay(
         osdTick += 1
     }
 
-    // позиция архива для полосы перемотки — по стенным часам (плейлист архива «живой», скользит 1:1)
-    LaunchedEffect(archiveProg, channel.id) {
-        val p = archiveProg
-        if (p != null) {
-            while (true) {
-                archDur = (p.end - p.start).coerceAtLeast(1L)
-                if (!archPaused) {
-                    archPos = (archPosAt + (System.currentTimeMillis() - archRefAt)).coerceIn(0L, (archDur - 1000L).coerceAtLeast(0L))
-                } else {
-                    archPos = archPos.coerceIn(0L, (archDur - 1000L).coerceAtLeast(0L))
-                }
-                delay(400)
-            }
+    // позиция архива для полосы перемотки — по стенным часам (плейлист архива «живой», скользит 1:1).
+    // Тикаем только пока видна инфо-плашка или плашка перемотки: в остальное время позиция
+    // считается от archPosAt/archRefAt при следующем показе — без лишних рекомпозиций.
+    LaunchedEffect(archiveProg, channel.id, osd || seekOpen, archPaused) {
+        val p = archiveProg ?: return@LaunchedEffect
+        if ((!osd && !seekOpen) || archPaused) return@LaunchedEffect
+        val total = (p.end - p.start).coerceAtLeast(1L)
+        val maxPos = (total - 1000L).coerceAtLeast(0L)
+        while (true) {
+            archDur = total
+            val raw = archPosAt + (System.currentTimeMillis() - archRefAt)
+            archPos = (raw / 1000L * 1000L).coerceIn(0L, maxPos)
+            delay(1000)
         }
     }
 
@@ -495,9 +496,10 @@ fun PlayerOverlay(
         onDispose { BackHub.remove(token) }
     }
 
-    // текущая и следующая передача
-    val now by produceState(System.currentTimeMillis()) {
-        while (true) { delay(20_000); value = System.currentTimeMillis() }
+    // текущая и следующая передача + часы; пока экран плеера закрыт (гид/настройки) — не тикаем
+    val now by produceState(System.currentTimeMillis(), active) {
+        if (!active) return@produceState
+        while (true) { value = System.currentTimeMillis(); delay(20_000) }
     }
     var nextProg by remember { mutableStateOf<Program?>(null) }
     LaunchedEffect(channel.id, archiveProg?.start, now) {

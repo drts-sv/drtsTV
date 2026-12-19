@@ -35,10 +35,17 @@ object C {
     val Scrim = Color(0xCC000000)
 }
 
-fun fmtTime(ms: Long): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms))
+// SimpleDateFormat дорогой в создании, а вызывается на каждый элемент списков/OSD — держим по экземпляру на поток.
+private val timeFmt = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue() = SimpleDateFormat("HH:mm", Locale.getDefault())
+}
+private val dateFmt = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue() = SimpleDateFormat("d MMM, EEEE", Locale("ru"))
+}
 
-fun fmtDate(ms: Long): String =
-    SimpleDateFormat("d MMM, EEEE", Locale("ru")).format(Date(ms))
+fun fmtTime(ms: Long): String = timeFmt.get()!!.format(Date(ms))
+
+fun fmtDate(ms: Long): String = dateFmt.get()!!.format(Date(ms))
 
 fun fmtTimeRange(start: Long, end: Long): String = "${fmtTime(start)} – ${fmtTime(end)}"
 
