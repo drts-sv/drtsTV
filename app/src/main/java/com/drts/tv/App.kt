@@ -260,25 +260,42 @@ fun EpgUpdateBadge(active: Boolean, percent: Int, archiveActive: Boolean) {
 @Composable
 fun ArchiveIcon(sz: Dp = 14.dp, color: Color = C.Accent) {
     Canvas(Modifier.size(sz)) {
-        val s = sz.toPx()
-        val sw = s * 0.12f
-        val r = s * 0.40f
+        val s = this.size.minDimension
+        val sw = s * 0.10f
+        val r = s * 0.36f
         val cc = Offset(size.width / 2f, size.height / 2f)
-        // дуга с разрывом слева сверху (там стрелка)
+        val cap = androidx.compose.ui.graphics.StrokeCap.Round
+        // круговая стрелка «история»: дуга 270° с разрывом сверху, наконечник — по касательной
+        val startA = -45f
+        val sweepA = 270f
         drawArc(
-            color = color, startAngle = -55f, sweepAngle = 290f, useCenter = false,
+            color = color, startAngle = startA, sweepAngle = sweepA, useCenter = false,
             topLeft = Offset(cc.x - r, cc.y - r), size = Size(r * 2f, r * 2f),
-            style = Stroke(sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            style = Stroke(sw, cap = androidx.compose.ui.graphics.StrokeCap.Butt)
         )
-        // наконечник стрелки
-        val ax = cc.x - r * 0.62f
-        val ay = cc.y - r * 0.80f
-        val al = r * 0.55f
-        drawLine(color, Offset(ax, ay), Offset(ax + al, ay), sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-        drawLine(color, Offset(ax, ay), Offset(ax, ay + al), sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        val endRad = Math.toRadians((startA + sweepA).toDouble())
+        val ex = cc.x + r * kotlin.math.cos(endRad).toFloat()
+        val ey = cc.y + r * kotlin.math.sin(endRad).toFloat()
+        val tx = -kotlin.math.sin(endRad).toFloat()
+        val ty = kotlin.math.cos(endRad).toFloat()
+        val nx = -ty
+        val ny = tx
+        val len = s * 0.20f
+        val wid = len * 0.50f
+        val path = androidx.compose.ui.graphics.Path().apply {
+            moveTo(ex + tx * len * 1.10f, ey + ty * len * 1.10f)
+            lineTo(ex + nx * wid, ey + ny * wid)
+            lineTo(ex - nx * wid, ey - ny * wid)
+            close()
+        }
+        drawPath(path, color)
+        drawPath(
+            path, color,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(sw * 0.5f, join = androidx.compose.ui.graphics.StrokeJoin.Round)
+        )
         // стрелки часов
-        drawLine(color, Offset(cc.x, cc.y), Offset(cc.x, cc.y - r * 0.52f), sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-        drawLine(color, Offset(cc.x, cc.y), Offset(cc.x + r * 0.42f, cc.y + r * 0.22f), sw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(color, cc, Offset(cc.x, cc.y - r * 0.46f), sw, cap = cap)
+        drawLine(color, cc, Offset(cc.x + r * 0.34f, cc.y + r * 0.24f), sw, cap = cap)
     }
 }
 

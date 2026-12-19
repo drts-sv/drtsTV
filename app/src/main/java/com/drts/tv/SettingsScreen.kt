@@ -4,7 +4,9 @@ import android.view.KeyEvent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -91,6 +94,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
         val token = BackHub.push {
             when {
                 showHelp -> showHelp = false
+                win == "epg_custom" -> win = "epg"
                 win != null -> win = null
                 else -> onBack()
             }
@@ -419,71 +423,56 @@ private fun PlaylistsWindow(
     onClose: () -> Unit,
     onPicked: () -> Unit,
 ) {
-    val focus = remember { FocusRequester() }
-    var sel by remember { mutableIntStateOf(0) }
+    val activeFr = remember { FocusRequester() }
     val playlists = model.playlists
-    val total = playlists.size + 2   // + «Добавить…» + «Удалить текущий»
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    LaunchedEffect(playlists.size) { if (sel > total - 1) sel = total - 1 }
+    val act = model.active
+    LaunchedEffect(Unit) {
+        delay(150)
+        try { activeFr.requestFocus() } catch (_: Exception) {}
+    }
 
-    Box(
-        Modifier
-            .fillMaxSize().background(C.Scrim)
-            .focusRequester(focus).focusable()
-            .onPreviewKeyEvent { ev ->
-                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (ev.nativeKeyEvent.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_UP -> { sel = (sel - 1).coerceAtLeast(0); onConfirm(null); true }
-                    KeyEvent.KEYCODE_DPAD_DOWN -> { sel = (sel + 1).coerceAtMost(total - 1); onConfirm(null); true }
-                    KeyEvent.KEYCODE_BACK -> { onClose(); true }
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
-                        when {
-                            sel < playlists.size -> {
-                                model.loadPlaylist(playlists[sel]); onPicked()
-                            }
-                            sel == playlists.size -> onAdd()
-                            else -> {
-                                val tgt = model.active
-                                if (tgt == null) onConfirm(null)
-                                else if (confirmDel == tgt.id) { onConfirm(null); model.deletePlaylist(tgt) }
-                                else onConfirm(tgt.id)
-                            }
-                        }
-                        true
-                    }
-                    else -> false
-                }
-            },
-        contentAlignment = Alignment.Center
-    ) {
+    Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
         Column(
             Modifier
-                .width(880.dp)
+                .width(900.dp)
+                .heightIn(max = 660.dp)
                 .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
                 .border(1.dp, C.Border, RoundedCornerShape(16.dp))
                 .padding(horizontal = 26.dp, vertical = 20.dp)
         ) {
             Text("Плейлисты", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(12.dp))
-            playlists.forEachIndexed { i, p ->
-                val on = p.id == model.active?.id
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                playlists.forEachIndexed { i, p ->
+                    val on = p.id == act?.id
+                    WinRow(
+                        title = p.name + if (on) "  · активный" else "",
+                        hint = "${p.kind} · обновлён ${fmtUpd(p.updatedAt)}" +
+                            if (p.url.isNotBlank()) " · " + maskUrl(p.url) else "",
+                        trailing = if (on) "✓" else null,
+                        focusRequester = if (on || (act == null && i == 0)) activeFr else null,
+                        onClick = { model.loadPlaylist(p); onPicked() },
+                    )
+                }
                 WinRow(
-                    focused = i == sel,
-                    title = p.name + if (on) "  · активный" else "",
-                    hint = "${p.kind} · обновлён ${fmtUpd(p.updatedAt)}" +
-                        if (p.url.isNotBlank()) " · " + maskUrl(p.url) else "",
-                    trailing = if (on) "✓" else null,
+                    title = "Добавить плейлист…",
+                    hint = "файл .m3u/.m3u8 или ссылка",
+                    trailing = "›",
+                    focusRequester = if (playlists.isEmpty()) activeFr else null,
+                    onClick = onAdd,
+                )
+                WinRow(
+                    title = if (act != null && confirmDel == act.id) "Нажмите ещё раз — УДАЛИТЬ «${act.name}»"
+                    else "Удалить активный плейлист",
+                    hint = act?.name ?: "",
+                    danger = true,
+                    onClick = {
+                        if (act == null) return@WinRow
+                        if (confirmDel == act.id) { onConfirm(null); model.deletePlaylist(act) } else onConfirm(act.id)
+                    },
                 )
             }
-            WinRow(focused = sel == playlists.size, title = "Добавить плейлист…", hint = "файл .m3u/.m3u8 или ссылка", trailing = "›")
-            val act = model.active
-            WinRow(
-                focused = sel == playlists.size + 1,
-                title = if (act != null && confirmDel == act.id) "OK ещё раз — УДАЛИТЬ «${act.name}»" else "Удалить активный плейлист",
-                hint = act?.name ?: "",
-                danger = true,
-            )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Text("↑↓ — выбор   OK — действие   BACK — закрыть", color = C.Text2.copy(alpha = 0.7f), fontSize = 12.sp)
         }
     }
@@ -500,49 +489,39 @@ private fun maskUrl(u: String): String {
 /** Окно: выбор источника телепрограммы. */
 @Composable
 private fun EpgWindow(model: AppModel, onCustom: () -> Unit, onClose: () -> Unit) {
-    val focus = remember { FocusRequester() }
-    var sel by remember { mutableIntStateOf(EPG_SOURCES.indexOfFirst { it.key == model.epgSource }.coerceAtLeast(0)) }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    val curFr = remember { FocusRequester() }
+    val curIdx = EPG_SOURCES.indexOfFirst { it.key == model.epgSource }.coerceAtLeast(0)
+    LaunchedEffect(Unit) {
+        delay(150)
+        try { curFr.requestFocus() } catch (_: Exception) {}
+    }
 
-    Box(
-        Modifier
-            .fillMaxSize().background(C.Scrim)
-            .focusRequester(focus).focusable()
-            .onPreviewKeyEvent { ev ->
-                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (ev.nativeKeyEvent.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_UP -> { sel = (sel - 1).coerceAtLeast(0); true }
-                    KeyEvent.KEYCODE_DPAD_DOWN -> { sel = (sel + 1).coerceAtMost(EPG_SOURCES.lastIndex); true }
-                    KeyEvent.KEYCODE_BACK -> { onClose(); true }
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
-                        val src = EPG_SOURCES[sel]
-                        if (src.key == "custom") onCustom() else { model.chooseEpgSource(src.key); onClose() }
-                        true
-                    }
-                    else -> false
-                }
-            },
-        contentAlignment = Alignment.Center
-    ) {
+    Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
         Column(
             Modifier
                 .width(980.dp)
+                .heightIn(max = 660.dp)
                 .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
                 .border(1.dp, C.Border, RoundedCornerShape(16.dp))
                 .padding(horizontal = 26.dp, vertical = 20.dp)
         ) {
             Text("Источник телепрограммы", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(12.dp))
-            EPG_SOURCES.forEachIndexed { i, src ->
-                val desc = if (src.key == "custom" && model.epgCustom.isNotBlank()) model.epgCustom else src.desc
-                WinRow(
-                    focused = i == sel,
-                    title = src.label + if (src.key == "epg2") "  · по умолчанию" else "",
-                    hint = desc,
-                    trailing = if (src.key == model.epgSource) "✓" else if (src.key == "custom") "OK" else null,
-                )
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                EPG_SOURCES.forEachIndexed { i, src ->
+                    val desc = if (src.key == "custom" && model.epgCustom.isNotBlank()) model.epgCustom else src.desc
+                    WinRow(
+                        title = src.label + if (src.key == "epg2") "  ·  по умолчанию" else "",
+                        hint = desc,
+                        trailing = if (src.key == model.epgSource) "✓" else if (src.key == "custom") "OK" else null,
+                        focusRequester = if (i == curIdx) curFr else null,
+                        onClick = {
+                            if (src.key == "custom") onCustom() else { model.chooseEpgSource(src.key); onClose() }
+                        },
+                    )
+                }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Text("↑↓ — выбор   OK — применить   BACK — закрыть", color = C.Text2.copy(alpha = 0.7f), fontSize = 12.sp)
         }
     }
@@ -555,7 +534,10 @@ private fun EpgCustomWindow(model: AppModel, onClose: () -> Unit) {
     var err by remember { mutableStateOf<String?>(null) }
     val focus = remember { FocusRequester() }
     val cb = LocalClipboardManager.current
-    LaunchedEffect(Unit) { try { focus.requestFocus() } catch (_: Exception) {} }
+    LaunchedEffect(Unit) {
+        delay(150)
+        try { focus.requestFocus() } catch (_: Exception) {}
+    }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = C.Text, unfocusedTextColor = C.Text,
@@ -565,14 +547,7 @@ private fun EpgCustomWindow(model: AppModel, onClose: () -> Unit) {
         focusedPlaceholderColor = C.Text2, unfocusedPlaceholderColor = C.Text2,
     )
 
-    Box(
-        Modifier
-            .fillMaxSize().background(C.Scrim)
-            .onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BACK) { onClose(); true } else false
-            },
-        contentAlignment = Alignment.Center
-    ) {
+    Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
         Column(
             Modifier
                 .width(900.dp)
@@ -588,7 +563,7 @@ private fun EpgCustomWindow(model: AppModel, onClose: () -> Unit) {
                 value = url, onValueChange = { url = it; err = null },
                 singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
                 placeholder = { Text("http://epg.one/epg2.xml") },
-                modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                modifier = Modifier.focusRequester(focus).fillMaxWidth()
             )
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -611,12 +586,22 @@ private fun EpgCustomWindow(model: AppModel, onClose: () -> Unit) {
     }
 }
 
+/** Строка окна: фокусируется и активируется пультом сама (clickable = фокус + OK). */
 @Composable
-private fun WinRow(focused: Boolean, title: String, hint: String = "", trailing: String? = null, danger: Boolean = false) {
+private fun WinRow(
+    title: String,
+    hint: String = "",
+    trailing: String? = null,
+    danger: Boolean = false,
+    focusRequester: FocusRequester? = null,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(bottom = 5.dp)
+            .padding(bottom = 6.dp)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .clip(RoundedCornerShape(10.dp))
             .background(if (focused) C.Panel else Color.Transparent)
             .then(
@@ -626,6 +611,12 @@ private fun WinRow(focused: Boolean, title: String, hint: String = "", trailing:
                     else -> Modifier
                 }
             )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+            .onFocusChanged { focused = it.isFocused }
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -649,23 +640,18 @@ private fun WinRow(focused: Boolean, title: String, hint: String = "", trailing:
 
 @Composable
 private fun WinButton(text: String, primary: Boolean = false, onClick: () -> Unit) {
-    val fr = remember { FocusRequester() }
-    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     var focused by remember { mutableStateOf(false) }
     Box(
         Modifier
-            .focusRequester(fr).focusable(interactionSource = interaction)
-            .onFocusChanged { focused = it.isFocused }
-            .onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyDown) {
-                    val c = ev.nativeKeyEvent.keyCode
-                    if (c == KeyEvent.KEYCODE_DPAD_CENTER || c == KeyEvent.KEYCODE_ENTER || c == KeyEvent.KEYCODE_BUTTON_A) { onClick(); true }
-                    else false
-                } else false
-            }
             .clip(RoundedCornerShape(10.dp))
             .background(if (primary) C.Accent else C.Panel)
             .then(if (focused) Modifier.border(2.dp, if (primary) Color.White else C.Accent, RoundedCornerShape(10.dp)) else Modifier)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+            .onFocusChanged { focused = it.isFocused }
             .padding(horizontal = 18.dp, vertical = 11.dp),
     ) {
         Text(text, color = if (primary) C.OnAccent else C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)

@@ -91,6 +91,38 @@ private fun candidates(model: AppModel, ch: Channel, prog: Program?): List<Strin
     return out.toList()
 }
 
+/** Понятный текст ошибки потока вместо кода ExoPlayer. */
+internal fun friendlyStreamError(e: PlaybackException): String {
+    val http = (e.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
+    return when (e.errorCode) {
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ->
+            "Нет связи с сервером канала — проверьте интернет"
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+            "Сервер канала не отвечает — попробуйте позже"
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> when (http) {
+            404 -> "Канал сейчас не вещает (поток не найден, 404)"
+            403 -> "Доступ к потоку закрыт (403) — проверьте подписку"
+            502, 503, 504 -> "Сервер канала перегружен (ошибка $http) — попробуйте позже"
+            null -> "Сервер канала вернул ошибку"
+            else -> "Сервер канала вернул ошибку $http"
+        }
+        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND, PlaybackException.ERROR_CODE_IO_UNSPECIFIED ->
+            "Поток недоступен — канал временно не вещает"
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+        PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ->
+            "Поток повреждён или в неподдерживаемом формате"
+        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
+            "Формат потока не поддерживается телевизором"
+        PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW ->
+            "Поток отстал от эфира — нажмите OK для перезапуска"
+        else -> "Канал недоступен — поток не получен"
+    }
+}
+
 @Composable
 fun PlayerOverlay(
     model: AppModel,
@@ -122,6 +154,7 @@ fun PlayerOverlay(
     var archOpenAt by remember { mutableLongStateOf(0L) }
     var archPosAt by remember { mutableLongStateOf(0L) }
     var archRefAt by remember { mutableLongStateOf(0L) }
+    var archPaused by remember { mutableStateOf(false) }
     var archDur by remember { mutableLongStateOf(0L) }
     var curProg by remember { mutableStateOf<Program?>(initial.program) }
     var seekJob by remember { mutableStateOf<Job?>(null) }
@@ -213,6 +246,7 @@ fun PlayerOverlay(
             archRefAt = archOpenAt
             android.util.Log.d("drtsTV", "archiveWindow win=$archWin end=$archWinEnd target=$abs diff=${(w?.second ?: 0L) - abs} tries=$tries url=${u.take(160)}")
             archPos = targetOff
+            archPaused = false
             urls = cands
             urlIdx = 0
             error = null
@@ -233,6 +267,7 @@ fun PlayerOverlay(
         archWinEnd = 0L
         archOpenAt = 0L
         archPos = 0L
+        archPaused = false
         archDur = prog?.let { (it.end - it.start).coerceAtLeast(1L) } ?: 0L
         if (note) model.noteChannel(ch)
         val pl = model.active
@@ -327,7 +362,7 @@ fun PlayerOverlay(
         // у текущей передачи провайдер отдаёт архив не ближе ~70 с к эфиру; у прошедшей — до конца
         val maxOff = if (p.end > nowMs) ((nowMs - 70_000L - p.start)).coerceAtLeast(0L)
         else ((p.end - p.start) - 1000L).coerceAtLeast(0L)
-        val cur = (archPosAt + (nowMs - archRefAt)).coerceIn(0L, maxOff)
+        val cur = (if (archPaused) archPos else archPosAt + (nowMs - archRefAt)).coerceIn(0L, maxOff)
         // вперёд до live: у текущей передачи за пределом — возвращаемся на live-поток
         if (p.end > nowMs && cur + deltaMs >= maxOff) {
             seekOpen = false
@@ -355,6 +390,20 @@ fun PlayerOverlay(
 
     /** Пауза/продолжить (кнопка в плашке перемотки, OK). */
     fun togglePause() {
+        val nowMs = System.currentTimeMillis()
+        if (archiveProg != null) {
+            if (player.playWhenReady) {
+                // пауза: фиксируем позицию архива, часы и полоса замирают
+                archPos = (archPosAt + (nowMs - archRefAt)).coerceIn(0L, (archDur - 1000L).coerceAtLeast(0L))
+                archPosAt = archPos
+                archRefAt = nowMs
+                archPaused = true
+            } else {
+                archRefAt = nowMs
+                archPosAt = archPos
+                archPaused = false
+            }
+        }
         player.playWhenReady = !player.playWhenReady
         osdTick += 1
     }
@@ -365,7 +414,11 @@ fun PlayerOverlay(
         if (p != null) {
             while (true) {
                 archDur = (p.end - p.start).coerceAtLeast(1L)
-                archPos = (archPosAt + (System.currentTimeMillis() - archRefAt)).coerceIn(0L, (archDur - 1000L).coerceAtLeast(0L))
+                if (!archPaused) {
+                    archPos = (archPosAt + (System.currentTimeMillis() - archRefAt)).coerceIn(0L, (archDur - 1000L).coerceAtLeast(0L))
+                } else {
+                    archPos = archPos.coerceIn(0L, (archDur - 1000L).coerceAtLeast(0L))
+                }
                 delay(400)
             }
         }
@@ -390,7 +443,8 @@ fun PlayerOverlay(
                     player.playWhenReady = true
                 } else {
                     buffering = false
-                    error = e.errorCodeName + ": " + (e.message ?: "ошибка потока")
+                    android.util.Log.w("drtsTV", "player error ${e.errorCodeName}: ${e.message}")
+                    error = friendlyStreamError(e)
                 }
             }
         }
@@ -543,6 +597,11 @@ fun PlayerOverlay(
                         // карточка открыта удержанием — это отпускание той же кнопки, не закрываем
                         if (detailFresh) detailFresh = false else detailProg = null
                     }
+                    return@onPreviewKeyEvent true
+                }
+                // ошибка потока: OK — повторить попытку
+                if (error != null && isOk && !listOpen && !histOpen) {
+                    if (ev.type == KeyEventType.KeyDown) load(channel, archiveProg)
                     return@onPreviewKeyEvent true
                 }
                 // длинное OK — описание передачи (карточка появляется во время удержания),
@@ -931,7 +990,7 @@ fun PlayerOverlay(
                             }
                         } else {
                             Text(
-                                if (error != null) "Ошибка: $error" else "Загрузка потока…",
+                                if (error != null) error!! + "  ·  OK — повторить" else "Загрузка потока…",
                                 color = if (error != null) Color(0xFFFF6B6B) else C.Text2,
                                 fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
                             )
@@ -946,7 +1005,7 @@ fun PlayerOverlay(
         } else if (!osd && !menusOpen && error != null) {
             Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.TopCenter) {
                 Text(
-                    "Ошибка: $error",
+                    error!! + "  ·  OK — повторить",
                     color = Color(0xFFFF6B6B), fontSize = 15.sp,
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
@@ -964,20 +1023,20 @@ fun PlayerOverlay(
             else curProg?.let { p -> ((now - p.start).toFloat() / (p.end - p.start).toFloat()).coerceIn(0f, 1f) } ?: 0f
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                 Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 20.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(C.Panel.copy(alpha = 0.94f))
+                        .border(1.dp, C.Accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 22.dp, vertical = 12.dp)
                 ) {
-                    // компактная инфо-плашка: логотип · канал · передача
+                    // строка канала: логотип · номер · название · передача
                     Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(C.Panel.copy(alpha = 0.94f))
-                            .border(1.dp, C.Border, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Logo(channel.logo, 34.dp)
+                        Logo(channel.logo, 28.dp)
                         Spacer(Modifier.width(10.dp))
                         Text(channel.num.toString().padStart(3, '0'), color = C.Accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(10.dp))
@@ -991,14 +1050,12 @@ fun PlayerOverlay(
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
                         )
                     }
-                    // плашка перемотки: круглая кнопка паузы слева от полосы
+                    Spacer(Modifier.height(8.dp))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(C.Border))
+                    Spacer(Modifier.height(8.dp))
+                    // перемотка: круглая кнопка паузы слева от полосы
                     Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(C.Panel.copy(alpha = 0.94f))
-                            .border(1.dp, C.Accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 22.dp, vertical = 12.dp),
+                        Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // круглая кнопка пауза/плей (OK): играет — контур, на паузе — залита акцентом

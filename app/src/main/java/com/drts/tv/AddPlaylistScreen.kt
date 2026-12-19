@@ -6,7 +6,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -165,7 +167,7 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                         onValueChange = { url = it; localError = null },
                         label = { Text("Ссылка на плейлист (m3u / m3u8)") },
                         singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f).focusRequester(firstField)
+                        modifier = Modifier.focusRequester(firstField).weight(1f)
                     )
                     Spacer(Modifier.width(10.dp))
                     FocusButton("Вставить из буфера", onClick = {
@@ -220,7 +222,7 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                     onValueChange = { host = it; localError = null },
                     label = { Text("Сервер (http://host:port)") },
                     singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth().focusRequester(firstField)
+                    modifier = Modifier.focusRequester(firstField).fillMaxWidth()
                 )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
@@ -290,21 +292,18 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
 
 @Composable
 private fun ModeChip(text: String, active: Boolean, onClick: () -> Unit) {
-    val fr = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     Box(
         Modifier
-            .focusRequester(fr).focusable()
-            .onFocusChanged { focused = it.isFocused }
-            .onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyDown) {
-                    val c = ev.nativeKeyEvent.keyCode
-                    if (c == KeyEvent.KEYCODE_DPAD_CENTER || c == KeyEvent.KEYCODE_ENTER || c == KeyEvent.KEYCODE_BUTTON_A) { onClick(); true } else false
-                } else false
-            }
             .clip(RoundedCornerShape(10.dp))
             .background(if (active) C.Accent else C.Panel)
             .then(if (focused) Modifier.border(2.dp, C.Accent, RoundedCornerShape(10.dp)) else Modifier)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+            .onFocusChanged { focused = it.isFocused }
             .padding(horizontal = 18.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -312,7 +311,7 @@ private fun ModeChip(text: String, active: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** Кнопка, принимающая OK с пульта (фокус через focusRequester + onPreviewKeyEvent). */
+/** Кнопка, принимающая OK с пульта (clickable = фокус + нажатие центральной кнопкой). */
 @Composable
 private fun FocusButton(
     text: String,
@@ -322,31 +321,30 @@ private fun FocusButton(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    var m = Modifier
-        .focusable(enabled)
-        .onFocusChanged { focused = it.isFocused }
-        .onPreviewKeyEvent { ev ->
-            if (!enabled) return@onPreviewKeyEvent false
-            if (ev.type == KeyEventType.KeyDown) {
-                val c = ev.nativeKeyEvent.keyCode
-                if (c == KeyEvent.KEYCODE_DPAD_CENTER || c == KeyEvent.KEYCODE_ENTER || c == KeyEvent.KEYCODE_BUTTON_A) { onClick(); true } else false
-            } else false
-        }
-        .clip(RoundedCornerShape(10.dp))
-        .background(
-            when {
-                !enabled -> C.Panel
-                primary -> C.Accent
-                else -> C.Panel2
-            }
-        )
-        .then(
-            if (focused) Modifier.border(2.dp, if (primary) Color.White else C.Accent, RoundedCornerShape(10.dp))
-            else Modifier
-        )
-        .padding(horizontal = 18.dp, vertical = 12.dp)
-    if (focusRequester != null) m = m.focusRequester(focusRequester)
-    Box(m) {
+    Box(
+        Modifier
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                when {
+                    !enabled -> C.Panel
+                    primary -> C.Accent
+                    else -> C.Panel2
+                }
+            )
+            .then(
+                if (focused) Modifier.border(2.dp, if (primary) Color.White else C.Accent, RoundedCornerShape(10.dp))
+                else Modifier
+            )
+            .clickable(
+                enabled = enabled,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+    ) {
         Text(text, color = if (!enabled) C.Text2 else if (primary) C.OnAccent else C.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     }
 }
