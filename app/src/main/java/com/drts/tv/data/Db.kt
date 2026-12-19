@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 /** Локальная база: плейлисты, группы, каналы, EPG. Без Room — один файл, ручной SQL. */
-class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_tv.db", null, 2) {
+class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_tv.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -32,7 +32,8 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 playlist_id INTEGER NOT NULL,
                 name TEXT NOT NULL,
-                sort INTEGER NOT NULL DEFAULT 0
+                sort INTEGER NOT NULL DEFAULT 0,
+                hidden INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -52,7 +53,8 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
                 catchup_mode TEXT NOT NULL DEFAULT '',
                 catchup_days INTEGER NOT NULL DEFAULT 0,
                 catchup_source TEXT NOT NULL DEFAULT '',
-                archive_minutes INTEGER NOT NULL DEFAULT 0
+                archive_minutes INTEGER NOT NULL DEFAULT 0,
+                hidden INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -76,6 +78,11 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         if (oldVersion < 2) {
             runCatching { db.execSQL("ALTER TABLE playlists ADD COLUMN tag TEXT NOT NULL DEFAULT ''") }
             runCatching { db.execSQL("ALTER TABLE playlists ADD COLUMN epg_pl_url TEXT NOT NULL DEFAULT ''") }
+        }
+        if (oldVersion < 3) {
+            // редактор каналов и групп: скрытые позиции
+            runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0") }
+            runCatching { db.execSQL("ALTER TABLE channels ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0") }
         }
         db.execSQL("DROP TABLE IF EXISTS programs_new")
     }
@@ -161,13 +168,14 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
 
     // ---------- groups / channels ----------
 
-    fun groups(playlistId: Long): List<Group> {
+    fun groups(playlistId: Long, includeHidden: Boolean = false): List<Group> {
         val out = mutableListOf<Group>()
         readableDatabase.rawQuery(
-            "SELECT id, playlist_id, name, sort FROM groups WHERE playlist_id=? ORDER BY sort, name",
+            "SELECT id, playlist_id, name, sort, hidden FROM groups WHERE playlist_id=?" +
+                (if (includeHidden) "" else " AND hidden=0") + " ORDER BY sort, name",
             arrayOf(playlistId.toString())
         ).use { c ->
-            while (c.moveToNext()) out += Group(c.getLong(0), c.getLong(1), c.getString(2), c.getInt(3))
+            while (c.moveToNext()) out += Group(c.getLong(0), c.getLong(1), c.getString(2), c.getInt(3), c.getInt(4) == 1)
         }
         return out
     }
@@ -176,12 +184,14 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         playlistId: Long,
         groupId: Long? = null,
         favoritesOnly: Boolean = false,
+        includeHidden: Boolean = false,
     ): List<Channel> {
         val sb = StringBuilder(
             "SELECT id, playlist_id, group_id, num, name, logo, stream_url, tvg_id, favorite, " +
-                "catchup_mode, catchup_days, catchup_source, archive_minutes FROM channels WHERE playlist_id=?"
+                "catchup_mode, catchup_days, catchup_source, archive_minutes, hidden FROM channels WHERE playlist_id=?"
         )
         val args = mutableListOf(playlistId.toString())
+        if (!includeHidden) sb.append(" AND hidden=0")
         if (groupId != null) {
             sb.append(" AND group_id=?")
             args += groupId.toString()
@@ -196,7 +206,8 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
                     num = c.getInt(3), name = c.getString(4), logo = c.getString(5),
                     streamUrl = c.getString(6), tvgId = c.getString(7), favorite = c.getInt(8) == 1,
                     catchupMode = c.getString(9), catchupDays = c.getInt(10),
-                    catchupSource = c.getString(11), archiveMinutes = c.getInt(12)
+                    catchupSource = c.getString(11), archiveMinutes = c.getInt(12),
+                    hidden = c.getInt(13) == 1
                 )
             }
         }
@@ -255,8 +266,14 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         try {
             // Избранные имена до перезаписи
             val favNames = mutableSetOf<String>()
+            val hiddenNames = mutableSetOf<String>()
             db.rawQuery("SELECT name FROM channels WHERE playlist_id=? AND favorite=1", arrayOf(playlistId.toString()))
                 .use { c -> while (c.moveToNext()) favNames += c.getString(0) }
+            db.rawQuery("SELECT name FROM channels WHERE playlist_id=? AND hidden=1", arrayOf(playlistId.toString()))
+                .use { c -> while (c.moveToNext()) hiddenNames += c.getString(0) }
+            val hiddenGroups = mutableSetOf<String>()
+            db.rawQuery("SELECT name FROM groups WHERE playlist_id=? AND hidden=1", arrayOf(playlistId.toString()))
+                .use { c -> while (c.moveToNext()) hiddenGroups += c.getString(0) }
 
             db.delete("programs", "channel_id IN (SELECT id FROM channels WHERE playlist_id=?)", arrayOf(playlistId.toString()))
             db.delete("channels", "playlist_id=?", arrayOf(playlistId.toString()))
@@ -270,6 +287,7 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
                     gv.put("playlist_id", playlistId)
                     gv.put("name", ch.group)
                     gv.put("sort", sort++)
+                    gv.put("hidden", if (ch.group in hiddenGroups) 1 else 0)
                     db.insert("groups", null, gv)
                 }
                 val v = ContentValues()
@@ -285,6 +303,7 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
                 v.put("catchup_days", ch.catchupDays)
                 v.put("catchup_source", ch.catchupSource)
                 v.put("archive_minutes", ch.archiveMinutes)
+                v.put("hidden", if (ch.name in hiddenNames) 1 else 0)
                 db.insert("channels", null, v)
             }
             db.setTransactionSuccessful()
@@ -480,12 +499,81 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
     }
 
     /** Число каналов: всего, в избранном и по группам. */
+    // ---------- редактор каналов и групп ----------
+
+    fun setChannelHidden(id: Long, hidden: Boolean) {
+        val v = ContentValues(); v.put("hidden", if (hidden) 1 else 0)
+        writableDatabase.update("channels", v, "id=?", arrayOf(id.toString()))
+    }
+
+    fun setGroupHidden(id: Long, hidden: Boolean) {
+        val v = ContentValues(); v.put("hidden", if (hidden) 1 else 0)
+        writableDatabase.update("groups", v, "id=?", arrayOf(id.toString()))
+    }
+
+    fun renameGroup(id: Long, name: String) {
+        val v = ContentValues(); v.put("name", name)
+        writableDatabase.update("groups", v, "id=?", arrayOf(id.toString()))
+    }
+
+    /** Переставить канал выше/ниже внутри его группы (пересчитываем num по порядку). */
+    fun moveChannel(ch: Channel, up: Boolean) {
+        val ids = ArrayList<Long>()
+        val nums = ArrayList<Int>()
+        readableDatabase.rawQuery(
+            "SELECT id, num FROM channels WHERE playlist_id=? AND group_id=? ORDER BY num, name",
+            arrayOf(ch.playlistId.toString(), ch.groupId.toString())
+        ).use { c -> while (c.moveToNext()) { ids += c.getLong(0); nums += c.getInt(1) } }
+        val i = ids.indexOf(ch.id)
+        if (i < 0) return
+        val j = if (up) i - 1 else i + 1
+        if (j !in ids.indices) return
+        val order = ids.toMutableList()
+        val tmp = order[i]; order[i] = order[j]; order[j] = tmp
+        val base = nums.minOrNull() ?: 0
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            order.forEachIndexed { k, id ->
+                val v = ContentValues(); v.put("num", base + k)
+                db.update("channels", v, "id=?", arrayOf(id.toString()))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    /** Переставить группу выше/ниже (пересчитываем sort). */
+    fun moveGroup(g: Group, up: Boolean) {
+        val ids = ArrayList<Long>()
+        val sorts = ArrayList<Int>()
+        readableDatabase.rawQuery(
+            "SELECT id, sort FROM groups WHERE playlist_id=? ORDER BY sort, name",
+            arrayOf(g.playlistId.toString())
+        ).use { c -> while (c.moveToNext()) { ids += c.getLong(0); sorts += c.getInt(1) } }
+        val i = ids.indexOf(g.id)
+        if (i < 0) return
+        val j = if (up) i - 1 else i + 1
+        if (j !in ids.indices) return
+        val order = ids.toMutableList()
+        val tmp = order[i]; order[i] = order[j]; order[j] = tmp
+        val base = sorts.minOrNull() ?: 0
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            order.forEachIndexed { k, id ->
+                val v = ContentValues(); v.put("sort", base + k)
+                db.update("groups", v, "id=?", arrayOf(id.toString()))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
     fun groupStats(playlistId: Long): GroupStats {
         var total = 0
         var fav = 0
         val per = HashMap<Long, Int>()
         readableDatabase.rawQuery(
-            "SELECT group_id, COUNT(*), SUM(favorite) FROM channels WHERE playlist_id=? GROUP BY group_id",
+            "SELECT group_id, COUNT(*), SUM(favorite) FROM channels WHERE playlist_id=? AND hidden=0 GROUP BY group_id",
             arrayOf(playlistId.toString())
         ).use { c ->
             while (c.moveToNext()) {

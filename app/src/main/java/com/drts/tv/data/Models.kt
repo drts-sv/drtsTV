@@ -19,6 +19,7 @@ data class Group(
     val playlistId: Long,
     val name: String,
     val sort: Int,
+    val hidden: Boolean = false,
 )
 
 data class Channel(
@@ -35,6 +36,7 @@ data class Channel(
     val catchupDays: Int = 0,
     val catchupSource: String = "",
     val archiveMinutes: Int = 0,
+    val hidden: Boolean = false,
 )
 
 data class Program(

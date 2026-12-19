@@ -75,6 +75,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
     var plTarget by remember { mutableStateOf<Playlist?>(null) }        // плейлист, выбранный в меню действий
     var plCounts by remember { mutableStateOf<Map<Long, Pair<Int, Int>>>(emptyMap()) }
     var showHelp by remember { mutableStateOf(false) }
+    var editorOpen by remember { mutableStateOf(false) }
     // фокус на корневой Box настроек: держим им управление, пока не открыто окно (win != null)
     var rootFocus by remember { mutableStateOf(false) }
     // до какого времени (uptimeMillis) глотать OK: KeyUp той же кнопки приходит уже внутрь нового окна
@@ -87,7 +88,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
         "Помощь" to "кнопки пульта",
     )
     val rows: List<String> = when (section) {
-        0 -> listOf("pl", "add", "epg", "period", "autostart", "check")
+        0 -> listOf("pl", "add", "epg", "period", "autostart", "check", "editor")
         1 -> listOf("clock", "osd", "frame", "accent")
         else -> listOf("help")
     }
@@ -199,6 +200,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
             "epg" -> if (sub == 1) model.refreshEpg() else openWin("epg")
             "period", "autostart" -> {}   // значения меняются только стрелками
             "check" -> openWin("check")
+            "editor" -> editorOpen = true
             "clock" -> openWin("clock")
             "osd", "frame", "accent" -> {}
             "help" -> showHelp = true
@@ -252,6 +254,10 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
         try { vis.getOrNull(row)?.bringIntoView() } catch (_: Exception) {}
     }
 
+    if (editorOpen) {
+        ChannelEditorScreen(model = model, onBack = { editorOpen = false })
+        return
+    }
     val plLast = model.playlists.firstOrNull { it.id == model.active?.id }?.updatedAt ?: 0L
     val chCount = model.groupStats.total
     val grpCount = model.groupStats.perGroup.size
@@ -458,9 +464,17 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                             GroupTitle("Каналы")
                             SettingCard(
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[5]),
+                                title = "Каналы и группы",
+                                hint = "скрыть/показать, порядок, переименовать группу, избранное",
+                                focused = !inRail && row == 5,
+                                trailing = "OK ›",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[6]),
                                 title = "Проверка каналов",
                                 hint = "пройти по всем каналам и найти нерабочие (поток + первый сегмент)",
-                                focused = !inRail && row == 5,
+                                focused = !inRail && row == 6,
                                 trailing = "OK",
                             )
                         }
@@ -1065,7 +1079,7 @@ private fun CheckWindow(
 
 /** Фокус-реквест для окна: на ТВ первый кадр может не отдать фокус — пробуем, пока он не придёт. */
 @Composable
-private fun grabFocus(fr: FocusRequester, hasFocus: Boolean, key: Any? = Unit) {
+internal fun grabFocus(fr: FocusRequester, hasFocus: Boolean, key: Any? = Unit) {
     LaunchedEffect(hasFocus, key) {
         if (hasFocus) return@LaunchedEffect
         repeat(20) {
@@ -1078,7 +1092,7 @@ private fun grabFocus(fr: FocusRequester, hasFocus: Boolean, key: Any? = Unit) {
 
 /** Строка окна: рисуется по индексу (sel), фокуса Compose не требует. */
 @Composable
-private fun WinRow(
+internal fun WinRow(
     title: String,
     hint: String = "",
     trailing: String? = null,
@@ -1121,7 +1135,7 @@ private fun WinRow(
 
 /** Кнопка окна без клика (рисуется по индексу sel). */
 @Composable
-private fun WinBtn(text: String, primary: Boolean = false, focused: Boolean) {
+internal fun WinBtn(text: String, primary: Boolean = false, focused: Boolean) {
     Box(
         Modifier
             .clip(RoundedCornerShape(10.dp))
@@ -1138,7 +1152,7 @@ private fun WinBtn(text: String, primary: Boolean = false, focused: Boolean) {
 
 /** Кнопка с фокусом Compose (clickable) — для окна с полем ввода. */
 @Composable
-private fun WinButton(
+internal fun WinButton(
     text: String,
     primary: Boolean = false,
     onClick: () -> Unit,

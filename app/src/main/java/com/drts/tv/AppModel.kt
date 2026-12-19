@@ -375,6 +375,29 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         }
     }
 
+    /** Перечитать группы/каналы активного плейлиста после правок в редакторе. */
+    fun refreshChannels() {
+        val pl = active ?: return
+        val gid = groupId
+        scope.launch {
+            val (g, ch, st) = withContext(Dispatchers.IO) {
+                Triple(
+                    db.groups(pl.id),
+                    if (gid == -1L) db.channels(pl.id, null, favoritesOnly = true) else db.channels(pl.id, gid),
+                    db.groupStats(pl.id)
+                )
+            }
+            groups = g
+            channels = ch
+            groupStats = st
+            if (gid != null && gid != -1L && g.none { it.id == gid } && pl.id == active?.id) {
+                groupId = null
+                val all = withContext(Dispatchers.IO) { db.channels(pl.id) }
+                if (pl.id == active?.id) channels = all
+            }
+        }
+    }
+
     /** Счётчики каналов плейлиста (для меню групп). */
     var groupStats by mutableStateOf(GroupStats(0, 0, emptyMap())); private set
 
