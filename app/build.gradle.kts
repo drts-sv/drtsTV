@@ -30,6 +30,9 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            // личный сайдлоад-проект: release подписывается тем же debug-ключом,
+            // чтобы APK из GitHub Releases ставился поверх установленной сборки
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

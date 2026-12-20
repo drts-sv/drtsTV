@@ -715,3 +715,42 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         }
     }
 }
+
+
+/** Информация о последнем релизе на GitHub. */
+data class UpdateInfo(
+    val tag: String,
+    val newer: Boolean,
+    val url: String,
+    val apkUrl: String?,
+    val notes: String,
+)
+
+private fun cmpVer(a: String, b: String): Int {
+    val x = a.split(".").map { it.toIntOrNull() ?: 0 }
+    val y = b.split(".").map { it.toIntOrNull() ?: 0 }
+    for (i in 0 until maxOf(x.size, y.size)) {
+        val d = (x.getOrNull(i) ?: 0) - (y.getOrNull(i) ?: 0)
+        if (d != 0) return d
+    }
+    return 0
+}
+
+/** Запрос последнего релиза drts-sv/drtsTV на GitHub и сравнение с установленной версией. */
+suspend fun AppModel.checkUpdate(): Result<UpdateInfo> = withContext(Dispatchers.IO) {
+    runCatching {
+        val body = com.drts.tv.data.Net.getText("https://api.github.com/repos/drts-sv/drtsTV/releases/latest", 15000)
+        val o = org.json.JSONObject(body)
+        val tag = o.optString("tag_name", "").trim()
+        var apk: String? = null
+        o.optJSONArray("assets")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val a = arr.getJSONObject(i)
+                if (a.optString("name").endsWith(".apk", true)) { apk = a.optString("browser_download_url"); break }
+            }
+        }
+        val newer = cmpVer(tag.removePrefix("v").removePrefix("V"), com.drts.tv.BuildConfig.VERSION_NAME) > 0
+        android.util.Log.i("drtsTV", "update: tag=$tag newer=$newer apk=$apk")
+        UpdateInfo(tag, newer, o.optString("html_url"), apk, o.optString("body", "").take(800))
+    }.onFailure { android.util.Log.w("drtsTV", "update check failed: ${it.message}") }
+}

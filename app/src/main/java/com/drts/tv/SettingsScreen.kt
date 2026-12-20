@@ -93,7 +93,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
         0 -> listOf("pl", "add", "epg", "period", "autostart", "editor", "check", "backup")
         1 -> listOf("clock", "osd", "frame", "accent")
         2 -> BIND_ACTIONS.map { "bind_" + it.key } + "seek"
-        3 -> listOf("ab_ver", "ab_build", "ab_author", "ab_gh", "ab_lic", "ab_self")
+        3 -> listOf("ab_ver", "ab_build", "ab_upd", "ab_author", "ab_gh", "ab_lic", "ab_self")
         else -> listOf("help")
     }
 
@@ -107,6 +107,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
     var chBad by remember { mutableStateOf<List<ChannelCheck.Bad>>(emptyList()) }
     var chJob by remember { mutableStateOf<Job?>(null) }
     var backupMsg by remember { mutableStateOf("") }
+    var updMsg by remember { mutableStateOf("") }
 
     fun checkToggle() {
         if (chRunning) { chJob?.cancel(); chJob = null; chRunning = false; return }
@@ -211,6 +212,22 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                 chScope.launch {
                     val pth = model.exportBackup()
                     backupMsg = if (pth != null) "сохранено: $pth" else "не удалось сохранить"
+                }
+            }
+            "ab_upd" -> {
+                if (updMsg.startsWith("проверяю")) {} else {
+                    updMsg = "проверяю…"
+                    chScope.launch {
+                        val r = model.checkUpdate()
+                        updMsg = r.fold(
+                            onSuccess = { u ->
+                                if (u.tag.isBlank()) "нет релизов на GitHub"
+                                else if (u.newer) "доступна версия ${u.tag} — ${u.url}"
+                                else "установлена последняя версия (${BuildConfig.VERSION_NAME})"
+                            },
+                            onFailure = { "не удалось проверить (${it.message ?: "нет сети"})" }
+                        )
+                    }
                 }
             }
             "clock" -> openWin("clock")
@@ -596,34 +613,42 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                             Spacer(Modifier.height(8.dp))
                             SettingCard(
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[2]),
-                                title = "Автор",
-                                hint = "личный проект, для собственного использования",
+                                title = "Обновления",
+                                hint = updMsg.ifBlank { "проверить последний релиз на GitHub (drts-sv/drtsTV)" },
                                 focused = !inRail && row == 2,
-                                trailing = "drts-sv",
+                                trailing = "OK",
                             )
                             Spacer(Modifier.height(8.dp))
                             SettingCard(
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[3]),
-                                title = "GitHub",
-                                hint = "исходники и история изменений",
+                                title = "Автор",
+                                hint = "личный проект, для собственного использования",
                                 focused = !inRail && row == 3,
+                                trailing = "drts-sv",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[4]),
+                                title = "GitHub",
+                                hint = "исходники, релизы и история изменений",
+                                focused = !inRail && row == 4,
                                 trailing = "github.com/drts-sv/drtsTV",
                             )
                             Spacer(Modifier.height(12.dp))
                             GroupTitle("Лицензии")
                             SettingCard(
-                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[4]),
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[5]),
                                 title = "Сторонние компоненты",
                                 hint = "AndroidX (Core, Activity, Compose UI / Foundation / Material3), Media3 / ExoPlayer (HLS, UI), Kotlin, kotlinx.coroutines — Apache License 2.0",
-                                focused = !inRail && row == 4,
+                                focused = !inRail && row == 5,
                                 trailing = "Apache 2.0",
                             )
                             Spacer(Modifier.height(8.dp))
                             SettingCard(
-                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[5]),
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[6]),
                                 title = "Программа drtsTV",
                                 hint = "личный некоммерческий проект, предоставляется «как есть», без гарантий; исходный код — на GitHub автора",
-                                focused = !inRail && row == 5,
+                                focused = !inRail && row == 6,
                                 trailing = "© drts-sv",
                             )
                             Spacer(Modifier.height(10.dp))
