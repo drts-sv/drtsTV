@@ -129,7 +129,7 @@ fun RemoteHelpOverlay(osdA: Float = 1f, sel: Int = -1, binds: Map<String, String
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "↑↓ — выбор пункта · ◄► — Параметры / Закрыть · OK — нажать · BACK — закрыть",
+                    "↑↓ — выбор пункта · ◄ — Закрыть · ► — Параметры · OK — нажать · BACK — закрыть",
                     color = C.Text2.copy(alpha = 0.6f), fontSize = 12.sp
                 )
             }

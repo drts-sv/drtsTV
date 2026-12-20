@@ -707,11 +707,12 @@ fun PlayerOverlay(
                             KeyEvent.KEYCODE_DPAD_UP -> helpSel = if (helpSel > 0) helpSel - 1 else n + 1
                             KeyEvent.KEYCODE_DPAD_DOWN -> helpSel = if (helpSel < n + 1) helpSel + 1 else 0
                             // ◄ — «Параметры», ► — «Закрыть»
+                            // «Закрыть» в центре, «Параметры» справа: ◄ — закрыть, ► — параметры
                             KeyEvent.KEYCODE_DPAD_LEFT -> helpSel = n
                             KeyEvent.KEYCODE_DPAD_RIGHT -> helpSel = n + 1
                             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
-                                if (helpSel == n) { helpOpen = false; onOpenSettings() }
-                                else if (helpSel == n + 1) helpOpen = false
+                                if (helpSel == n + 1) { helpOpen = false; onOpenSettings() }
+                                else if (helpSel == n) helpOpen = false
                             }
                         }
                     }
@@ -1059,16 +1060,16 @@ fun PlayerOverlay(
                 ) {
                     // «Закрыть» — точно по центру экрана, «Параметры» (только иконка) — справа от неё
                     Spacer(Modifier.width(46.dp))
-                    HelpChip("Закрыть", helpSel == hn + 1)
+                    HelpChip("Закрыть", helpSel == hn)
                     Text(
                         "⚙",
-                        color = if (helpSel == hn) C.OnAccent else C.Text,
+                        color = if (helpSel == hn + 1) C.OnAccent else C.Text,
                         fontSize = 18.sp,
                         modifier = Modifier
                             .width(46.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (helpSel == hn) C.Accent else C.Panel)
-                            .border(1.dp, if (helpSel == hn) C.Accent else C.Border, RoundedCornerShape(12.dp))
+                            .background(if (helpSel == hn + 1) C.Accent else C.Panel)
+                            .border(1.dp, if (helpSel == hn + 1) C.Accent else C.Border, RoundedCornerShape(12.dp))
                             .padding(vertical = 10.dp),
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
@@ -1088,13 +1089,26 @@ fun PlayerOverlay(
                 Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f * model.osdAlpha)),
                 contentAlignment = Alignment.Center
             ) {
-                if (favOpen) {
+                // крупный заголовок режима с иконкой: часы — недавнее, звезда — избранное
+                Column(
+                    Modifier.align(Alignment.TopCenter).padding(top = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (favOpen) StarIcon(C.Accent, 30.dp) else ClockIcon(C.Accent, 30.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            if (favOpen) "Избранное" else "Недавние",
+                            color = C.Accent, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                     Text(
-                        "★  Избранное · формируется на основе ваших просмотров",
-                        color = C.Accent, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 20.dp)
+                        if (favOpen) "формируется на основе ваших просмотров"
+                        else "история переключений каналов",
+                        color = C.Text2.copy(alpha = 0.85f), fontSize = 13.sp
                     )
                 }
+                Box(Modifier.fillMaxSize().padding(top = 74.dp), contentAlignment = Alignment.Center) {
                 Box(Modifier.height(itemH * 5), contentAlignment = Alignment.TopCenter) {
                     Column(
                         Modifier.offset(y = itemH * (2 - cardsSel) + 4.dp),
@@ -1145,6 +1159,7 @@ fun PlayerOverlay(
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -1509,6 +1524,42 @@ private fun SeekPanel(
 }
 
 /** Плавное появление/скрытие панели OSD. */
+/** Часы — значок «Недавние»: круг со стрелками. */
+@Composable
+private fun ClockIcon(color: Color, size: androidx.compose.ui.unit.Dp) {
+    androidx.compose.foundation.Canvas(Modifier.size(size)) {
+        val w = this.size.minDimension
+        val sw = w * 0.09f
+        val r = w * 0.42f
+        val c = center
+        drawCircle(color, radius = r, center = c, style = Stroke(width = sw))
+        drawLine(color, c, androidx.compose.ui.geometry.Offset(c.x, c.y - r * 0.62f), sw, androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(color, c, androidx.compose.ui.geometry.Offset(c.x + r * 0.48f, c.y + r * 0.18f), sw, androidx.compose.ui.graphics.StrokeCap.Round)
+    }
+}
+
+/** Звезда — значок «Избранное». */
+@Composable
+private fun StarIcon(color: Color, size: androidx.compose.ui.unit.Dp) {
+    androidx.compose.foundation.Canvas(Modifier.size(size)) {
+        val w = this.size.minDimension
+        val cx = this.size.width / 2f
+        val cy = this.size.height / 2f
+        val rOut = w * 0.46f
+        val rIn = w * 0.19f
+        val path = androidx.compose.ui.graphics.Path()
+        for (i in 0 until 10) {
+            val ang = (-90f + i * 36f) * Math.PI.toFloat() / 180f
+            val rr = if (i % 2 == 0) rOut else rIn
+            val x = cx + rr * kotlin.math.cos(ang)
+            val y = cy + rr * kotlin.math.sin(ang)
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+        drawPath(path, color)
+    }
+}
+
 /** Стрелка «назад» (без шрифтовых глифов): линия + уголок. */
 @Composable
 private fun BackGlyph(color: Color, size: androidx.compose.ui.unit.Dp) {
