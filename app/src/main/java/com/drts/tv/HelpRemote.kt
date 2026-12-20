@@ -61,8 +61,8 @@ private val BIND_HINTS = mapOf(
     "guide" to "гид программ (звук не прерывается)",
     "historyUp" to "предыдущий канал по истории",
     "historyDown" to "следующий канал по истории",
-    "info" to "плашка канала (инфо)",
-    "favorites" to "избранное — чаще всего просматриваемые (до 10)",
+    "info" to "информация о канале",
+    "favorites" to "избранное (формируется на основе ваших просмотров)",
 )
 
 /** Пункты справки «ПЛЕЕР»: переназначаемые кнопки — как настроено, затем постоянные. */
@@ -70,6 +70,10 @@ fun helpPlayerRows(binds: Map<String, String>): List<HelpRow> {
     val out = ArrayList<HelpRow>()
     BIND_ACTIONS.forEach { a ->
         val v = binds[a.key] ?: a.def
+        // «Инфо» на этом пульте отдельной кнопки нет, а по смыслу это та же плашка, что по OK, —
+        // строку не показываем, если действие не переназначено на реальную кнопку
+        if (a.key == "info" && (v == "info" || v == "none")) return@forEach
+        if (v == "none") return@forEach
         out += HelpRow(bindText(v), BIND_HINTS[a.key] ?: a.label, bindBtns(v))
     }
     out += HelpRow("OK", "показать / скрыть информацию", setOf("ok"))

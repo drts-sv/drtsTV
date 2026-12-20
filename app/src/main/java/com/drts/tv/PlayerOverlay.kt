@@ -1083,7 +1083,7 @@ fun PlayerOverlay(
             ) {
                 if (favOpen) {
                     Text(
-                        "★  Избранное · чаще всего смотрите",
+                        "★  Избранное · формируется на основе ваших просмотров",
                         color = C.Accent, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier.align(Alignment.TopCenter).padding(top = 20.dp)
                     )
