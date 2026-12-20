@@ -2,6 +2,10 @@ package com.drts.tv
 
 import android.view.KeyEvent
 import android.view.ViewGroup
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -197,6 +201,8 @@ fun PlayerOverlay(
     var centerAt by remember { mutableStateOf(0L) }
     var centerLongFired by remember { mutableStateOf(false) }
     var holdJob by remember { mutableStateOf<Job?>(null) }
+    var keyLongFired by remember { mutableStateOf(false) }
+    var keyJob by remember { mutableStateOf<Job?>(null) }
     val listState = rememberLazyListState()
     val groupState = rememberLazyListState()
 
@@ -343,6 +349,27 @@ fun PlayerOverlay(
                 histOpen = false
                 if (ch != null && ch.id != channel.id) load(ch, null)
             }
+        }
+    }
+
+    /** Открыть список каналов: состояние сбрасываем сразу, чтобы панель не мигала «пусто → загрузка → список». */
+    fun openList() {
+        listGroupOpen = false
+        listLoading = true
+        listChannels = emptyList()
+        listProgs = emptyMap()
+        listGroupId = if (channel.favorite && model.groupId == -1L) -1L else channel.groupId
+        listOpen = true
+    }
+
+    /** Выполнить действие, назначенное на кнопку пульта (Настройки → Управление). */
+    fun runAction(act: String) {
+        when (act) {
+            "chlist" -> openList()
+            "guide" -> onOpenGuide()
+            "historyUp" -> historyBrowse(-1)
+            "historyDown" -> historyBrowse(1)
+            "info" -> { osd = true; osdTick += 1 }
         }
     }
 
@@ -757,15 +784,57 @@ fun PlayerOverlay(
                     }
                 }
 
+                // ---------- переназначаемые кнопки (Настройки → Управление) ----------
+                val kname = when (code) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> "left"
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> "right"
+                    KeyEvent.KEYCODE_DPAD_UP -> "up"
+                    KeyEvent.KEYCODE_DPAD_DOWN -> "down"
+                    KeyEvent.KEYCODE_MENU -> "menu"
+                    KeyEvent.KEYCODE_GUIDE -> "guide"
+                    KeyEvent.KEYCODE_INFO -> "info"
+                    else -> null
+                }
+                if (kname != null) {
+                    // ▲ при открытой плашке информации — плашка перемотки (закреплено, держится до BACK)
+                    if (kname == "up" && osd) {
+                        if (ev.type == KeyEventType.KeyDown) { seekOpen = true; osdTick += 1 }
+                        return@onPreviewKeyEvent true
+                    }
+                    val sAct = model.bindFor(kname, false)
+                    val lAct = model.bindFor(kname, true)
+                    if (sAct != null || lAct != null) {
+                        if (ev.type == KeyEventType.KeyDown) {
+                            if (ev.nativeKeyEvent.repeatCount == 0) {
+                                keyLongFired = false
+                                if (lAct != null) {
+                                    keyJob?.cancel()
+                                    keyJob = scope.launch {
+                                        delay(600)
+                                        if (!keyLongFired) { keyLongFired = true; runAction(lAct) }
+                                    }
+                                }
+                                if (sAct != null && lAct == null) runAction(sAct)
+                            }
+                        } else {
+                            keyJob?.cancel(); keyJob = null
+                            val fired = keyLongFired
+                            keyLongFired = false
+                            if (!fired && sAct != null && lAct != null) runAction(sAct)
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                }
+
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
 
-                // UP при открытой плашке информации — показать плашку перемотки (держится до BACK)
+                // UP при открытой плашке информации (если ▲ переназначили) — всё равно плашка перемотки
                 if (code == KeyEvent.KEYCODE_DPAD_UP && osd) {
                     seekOpen = true
                     return@onPreviewKeyEvent true
                 }
 
-                // архив: ☰/GUIDE — гид; выход на эфир — BACK (перемотка — только на плашке ▲)
+                // архив: ☰/GUIDE — гид (если кнопки не переназначены); выход на эфир — BACK
                 if (archiveProg != null) {
                     when (code) {
                         KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_GUIDE -> { onOpenGuide(); return@onPreviewKeyEvent true }
@@ -784,11 +853,6 @@ fun PlayerOverlay(
                 when (code) {
                     KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> { historyBrowse(-1); return@onPreviewKeyEvent true }
                     KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> { historyBrowse(1); return@onPreviewKeyEvent true }
-                    KeyEvent.KEYCODE_DPAD_UP -> { historyBrowse(-1); return@onPreviewKeyEvent true }
-                    KeyEvent.KEYCODE_DPAD_DOWN -> { historyBrowse(1); return@onPreviewKeyEvent true }
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> { listOpen = true; return@onPreviewKeyEvent true }
-                    KeyEvent.KEYCODE_DPAD_LEFT -> { onOpenGuide(); return@onPreviewKeyEvent true }
-                    KeyEvent.KEYCODE_INFO -> { osd = true; return@onPreviewKeyEvent true }
                 }
                 false
             }
@@ -873,8 +937,10 @@ fun PlayerOverlay(
             }
         }
 
-        // ---------- карточка описания передачи (длинное OK) ----------
-        detailProg?.let { prog -> ProgramDetailDialog(prog, channel.name, now, detailScroll) }
+        // ---------- карточка описания передачи (длинное OK) — плавное появление ----------
+        AnimatedVisibility(visible = detailProg != null, enter = fadeIn(tween(220)), exit = fadeOut(tween(150))) {
+            detailProg?.let { prog -> ProgramDetailDialog(prog, channel.name, now, detailScroll, model.osdAlpha) }
+        }
 
         // двойное OK — полупрозрачная подсказка по кнопкам пульта + вход в параметры
         if (helpOpen) {
@@ -963,7 +1029,7 @@ fun PlayerOverlay(
         )
 
         // ---------- плашка перемотки (▲ в плашке инфо; держится до BACK) ----------
-        if (seekOpen && !menusOpen) {
+        FadePanel(visible = seekOpen && !menusOpen) {
             SeekPanel(
                 channel = channel,
                 archiveProg = archiveProg,
@@ -976,8 +1042,8 @@ fun PlayerOverlay(
             )
         }
 
-        // ---------- быстрый список каналов (►): каналы с передачами, ◄ — группы ----------
-        if (listOpen) {
+        // ---------- быстрый список каналов: каналы с передачами, ◄ — группы ----------
+        FadePanel(visible = listOpen) {
             ChannelListPanel(
                 channel = channel,
                 curProg = curProg,
@@ -1043,7 +1109,7 @@ private fun PlayerOsdPanel(
     showErrorBanner: Boolean,
     osdA: Float = 1f,
 ) {
-    if (show) {
+    AnimatedVisibility(visible = show, enter = fadeIn(tween(240)), exit = fadeOut(tween(170))) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             Row(
                 Modifier
@@ -1139,7 +1205,8 @@ private fun PlayerOsdPanel(
                 }
             }
         }
-    } else if (showErrorBanner) {
+    }
+    if (!show && showErrorBanner) {
         Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.TopCenter) {
             Text(
                 error!! + "  ·  OK — повторить  ·  автоповтор 2–8 с",
@@ -1165,106 +1232,115 @@ private fun SeekPanel(
     playingNow: Boolean,
     osdA: Float = 1f,
 ) {
-        val arc = archiveProg
-        val total = archDur.coerceAtLeast(1L)
-        val frac = if (arc != null) (archPos.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-        else curProg?.let { p -> ((now - p.start).toFloat() / (p.end - p.start).toFloat()).coerceIn(0f, 1f) } ?: 0f
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 20.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(C.Panel.copy(alpha = 0.94f * osdA))
-                    .border(1.dp, C.Accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 22.dp, vertical = 12.dp)
-            ) {
-                // строка канала: логотип · номер · название · передача
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Logo(channel.logo, 28.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text(channel.num.toString().padStart(3, '0'), color = C.Accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+    val arc = archiveProg
+    val total = archDur.coerceAtLeast(1L)
+    val frac = if (arc != null) (archPos.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    else curProg?.let { p -> ((now - p.start).toFloat() / (p.end - p.start).toFloat()).coerceIn(0f, 1f) } ?: 0f
+    // тот же размер и стиль, что у информационной плашки: высота 112 dp, радиус 14 dp, тот же отступ
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 20.dp)
+                .height(112.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(C.Panel.copy(alpha = 0.90f * osdA))
+                .border(1.dp, C.Border, RoundedCornerShape(14.dp))
+                .padding(horizontal = 24.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Logo(channel.logo, 56.dp)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        channel.num.toString().padStart(3, '0'),
+                        color = C.Accent, fontSize = 22.sp, fontWeight = FontWeight.Bold
+                    )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        channel.name, color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                        channel.name, color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
                     )
-                    Spacer(Modifier.width(14.dp))
-                    Text(
-                        arc?.title ?: curProg?.title ?: "", color = C.Text2, fontSize = 15.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(C.Border))
-                Spacer(Modifier.height(8.dp))
-                // перемотка: круглая кнопка паузы слева от полосы
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // круглая кнопка пауза/плей (OK): играет — контур, на паузе — залита акцентом
-                    Box(
-                        Modifier
-                            .size(56.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (playingNow) C.PanelHi else C.Accent)
-                            .border(2.dp, C.Accent, RoundedCornerShape(999.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (playingNow) {
-                            // две вертикальные полосы «пауза»
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Box(Modifier.width(5.dp).height(20.dp).clip(RoundedCornerShape(2.dp)).background(C.Accent))
-                                Box(Modifier.width(5.dp).height(20.dp).clip(RoundedCornerShape(2.dp)).background(C.Accent))
-                            }
-                        } else {
-                            // треугольник «плей»
-                            Text("▶", color = Color(0xFF06121F), fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    Spacer(Modifier.width(20.dp))
-                    Column(Modifier.weight(1f)) {
-                        Box(Modifier.fillMaxWidth()) {
-                            if (arc != null) {
-                                Row(
-                                    Modifier.align(Alignment.Center),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("◄  −10 с", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                    Spacer(Modifier.width(20.dp))
-                                    Text("+10 с  ►", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            } else {
-                                Text(
-                                    "ЭФИР", color = C.Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.align(Alignment.CenterStart)
-                                )
-                            }
-                            Text(
-                                if (arc != null) "${fmtTime(arc.start + archPos)} / ${fmtDur((total - archPos).coerceAtLeast(0L))}"
-                                else (curProg?.let { "${fmtTime(it.start)} — ${fmtTime(it.end)}" } ?: ""),
-                                color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium,
-                                modifier = Modifier.align(Alignment.CenterEnd)
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(C.Border)) {
-                            Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent))
-                        }
-                        Spacer(Modifier.height(6.dp))
+                    if (arc != null) {
+                        Spacer(Modifier.width(10.dp))
                         Text(
-                            if (arc != null) "◄ ► — перемотка 10 с · OK — пауза · ▼ — инфо · BACK — закрыть, ещё BACK — эфир"
-                            else "OK — пауза · BACK — закрыть",
-                            color = C.Text2, fontSize = 12.sp
+                            "АРХИВ",
+                            color = C.OnAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(C.Accent)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
+                Spacer(Modifier.height(6.dp))
+                Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(C.Border)) {
+                    Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent))
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (arc != null) {
+                        Text("◄ −10 с", color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.width(14.dp))
+                        Text("+10 с ►", color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.width(14.dp))
+                    } else {
+                        Text("ЭФИР", color = C.Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(14.dp))
+                    }
+                    Text(
+                        arc?.title ?: curProg?.title ?: "",
+                        color = C.Text2, fontSize = 14.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    if (arc != null) "${fmtTime(arc.start + archPos)}"
+                    else fmtTime(now),
+                    color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Medium
+                )
+                Text(
+                    if (arc != null) "осталось ${fmtDur((total - archPos).coerceAtLeast(0L))}"
+                    else (curProg?.let { "${fmtTime(it.start)} — ${fmtTime(it.end)}" } ?: ""),
+                    color = C.Text2, fontSize = 13.sp
+                )
+            }
+            Spacer(Modifier.width(18.dp))
+            // круглая кнопка пауза/плей (OK): играет — контур, на паузе — залита акцентом
+            Box(
+                Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (playingNow) C.PanelHi else C.Accent)
+                    .border(2.dp, C.Accent, RoundedCornerShape(999.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (playingNow) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(Modifier.width(5.dp).height(20.dp).clip(RoundedCornerShape(2.dp)).background(C.Accent))
+                        Box(Modifier.width(5.dp).height(20.dp).clip(RoundedCornerShape(2.dp)).background(C.Accent))
+                    }
+                } else {
+                    Text("▶", color = Color(0xFF06121F), fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
+    }
+}
+
+/** Плавное появление/скрытие панели OSD. */
+@Composable
+private fun FadePanel(visible: Boolean, duration: Int = 240, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(duration)),
+        exit = fadeOut(tween(160)),
+    ) { content() }
 }
 
 @Composable

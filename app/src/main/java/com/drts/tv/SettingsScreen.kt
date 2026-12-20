@@ -85,11 +85,13 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
     val sections = listOf(
         "Плейлист и EPG" to "источники, обновление",
         "Оформление" to "часы, прозрачность, кадр, акцент",
-        "Помощь" to "кнопки пульта",
+        "Управление" to "кнопки пульта",
+        "Помощь" to "подсказка по кнопкам",
     )
     val rows: List<String> = when (section) {
         0 -> listOf("pl", "add", "epg", "period", "autostart", "check", "editor")
         1 -> listOf("clock", "osd", "frame", "accent")
+        2 -> BIND_ACTIONS.map { "bind_" + it.key }
         else -> listOf("help")
     }
 
@@ -320,7 +322,10 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                         KeyEvent.KEYCODE_DPAD_LEFT -> {
                             if (sub == 1) sub = 0
                             else if (!inRail) {
-                                when (rows.getOrNull(row)) {
+                                val r0 = rows.getOrNull(row).orEmpty()
+                                if (r0.startsWith("bind_")) {
+                                    model.cycleBind(r0.removePrefix("bind_"), -1)
+                                } else when (r0) {
                                     "period" -> periodCycle(-1)
                                     "autostart" -> model.toggleAutoStart()
                                     "osd" -> model.cycleOsd(-1)
@@ -334,7 +339,10 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
                             if (inRail) { /* из списка разделов выходим только по OK */ }
                             else {
-                                when (rows.getOrNull(row)) {
+                                val r1 = rows.getOrNull(row).orEmpty()
+                                if (r1.startsWith("bind_")) {
+                                    model.cycleBind(r1.removePrefix("bind_"), 1)
+                                } else when (r1) {
                                     "pl", "epg" -> sub = 1
                                     "period" -> periodCycle(1)
                                     "autostart" -> model.toggleAutoStart()
@@ -510,6 +518,24 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                 hint = "подсветка выбранного, рамки, полосы гида",
                                 focused = !inRail && row == 3,
                                 trailing = "◄ " + ACCENTS.getOrElse(model.accentIdx) { ACCENTS[0] }.name + " ►",
+                            )
+                        }
+                        2 -> {
+                            GroupTitle("Кнопки плеера")
+                            BIND_ACTIONS.forEachIndexed { i, a ->
+                                if (i > 0) Spacer(Modifier.height(8.dp))
+                                SettingCard(
+                                    modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[i]),
+                                    title = a.label,
+                                    hint = a.hint,
+                                    focused = !inRail && row == i,
+                                    trailing = "◄ " + model.bindLabel(a.key) + " ►",
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "◄► — выбрать кнопку для действия (долгое — удержание ~0,6 с). Одна кнопка — одно действие: занятая привязка снимается с другого пункта.",
+                                color = C.Text2.copy(alpha = 0.75f), fontSize = 12.sp, lineHeight = 17.sp
                             )
                         }
                         else -> {

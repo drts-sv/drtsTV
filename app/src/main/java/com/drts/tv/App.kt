@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -360,42 +361,44 @@ private fun EpgIcon(done: Boolean, breathing: Boolean) {
     }
 }
 
-/** Карточка подробного описания передачи (длинное OK в гиде и в плеере). */
+/** Карточка подробного описания передачи (длинное OK в гиде и в плеере) — в стиле OSD-плашек. */
 @Composable
-fun ProgramDetailDialog(prog: Program, channelName: String?, now: Long, scroll: ScrollState) {
-    Box(
-        Modifier.fillMaxSize().background(C.Scrim).padding(horizontal = 110.dp, vertical = 60.dp),
-        contentAlignment = Alignment.Center
-    ) {
+fun ProgramDetailDialog(prog: Program, channelName: String?, now: Long, scroll: ScrollState, osdA: Float = 1f) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         Column(
             Modifier
-                .fillMaxWidth().fillMaxHeight(0.9f)
-                .clip(RoundedCornerShape(16.dp))
-                .background(C.Panel)
-                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
-                .padding(horizontal = 30.dp, vertical = 24.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 20.dp)
+                .height(260.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(C.Panel.copy(alpha = 0.90f * osdA))
+                .border(1.dp, C.Border, RoundedCornerShape(14.dp))
+                .padding(horizontal = 24.dp, vertical = 16.dp)
         ) {
-            Text(
-                prog.title.ifBlank { "Без названия" },
-                color = C.Text, fontSize = 26.sp, fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.height(8.dp))
-            val sub = buildString {
-                if (!channelName.isNullOrBlank()) { append(channelName); append("   ·   ") }
-                append(fmtTimeRange(prog.start, prog.end))
-                if (prog.end <= now) append("   ·   архив")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    prog.title.ifBlank { "Без названия" },
+                    color = C.Text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(Modifier.width(12.dp))
+                val sub = buildString {
+                    if (!channelName.isNullOrBlank()) { append(channelName); append("   ·   ") }
+                    append(fmtTimeRange(prog.start, prog.end))
+                    if (prog.end <= now) append("   ·   архив")
+                }
+                Text(sub, color = C.Accent, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(sub, color = C.Accent, fontSize = 16.sp)
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(8.dp))
             Column(Modifier.weight(1f).verticalScroll(scroll)) {
                 Text(
                     prog.desc.ifBlank { "Описание отсутствует" },
                     color = if (prog.desc.isBlank()) C.Text2 else C.Text,
-                    fontSize = 18.sp, lineHeight = 26.sp
+                    fontSize = 17.sp, lineHeight = 24.sp
                 )
             }
-            Spacer(Modifier.height(10.dp))
-            Text("↑↓ — прокрутка · OK / BACK — закрыть", color = C.Text2.copy(alpha = 0.6f), fontSize = 13.sp)
+            Spacer(Modifier.height(6.dp))
+            Text("↑↓ — прокрутка · OK / BACK — закрыть", color = C.Text2.copy(alpha = 0.6f), fontSize = 12.sp)
         }
     }
 }

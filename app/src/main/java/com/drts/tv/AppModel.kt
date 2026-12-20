@@ -40,6 +40,34 @@ fun osdPercent(v: Float): String = "${Math.round((1f - v) * 100)} %"
 /** Формат кадра плеера: как вписывать видео в экран. */
 val FRAME_MODES = listOf("Вписать (16:9)", "Заполнить", "Обрезать")
 
+/** Действие, которое можно повесить на кнопку пульта (настройки → Управление). */
+data class BindAction(val key: String, val label: String, val hint: String, val def: String)
+
+/** Переназначаемые действия плеера. def — привязка по умолчанию: "ключ" или "ключ:long". */
+val BIND_ACTIONS = listOf(
+    BindAction("chlist", "Список каналов", "панель каналов и групп", "right"),
+    BindAction("guide", "Гид передач", "сетка телепрограммы", "left:long"),
+    BindAction("historyUp", "История каналов ▲", "предыдущий канал из истории", "up"),
+    BindAction("historyDown", "История каналов ▼", "следующий канал из истории", "down"),
+    BindAction("info", "Инфо-панель", "показать плашку канала", "info"),
+)
+
+/** Варианты привязки: none + кнопки (обычное и долгое нажатие). */
+val BIND_OPTIONS: List<Pair<String, String>> = listOf(
+    "none" to "не назначено",
+    "left" to "◄ Влево",
+    "left:long" to "◄ Влево (долгое)",
+    "right" to "► Вправо",
+    "right:long" to "► Вправо (долгое)",
+    "up" to "▲ Вверх",
+    "up:long" to "▲ Вверх (долгое)",
+    "down" to "▼ Вниз",
+    "down:long" to "▼ Вниз (долгое)",
+    "menu" to "☰ Меню",
+    "guide" to "GUIDE",
+    "info" to "i Инфо",
+)
+
 /** Варианты часов на экране воспроизведения. */
 val CLOCK_MODES = listOf("выкл", "вкл", "на фоне", "без фона (белые в обводке)")
 
@@ -173,6 +201,42 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     fun cycleFrame(dir: Int) {
         frameMode = ((frameMode + dir) % FRAME_MODES.size + FRAME_MODES.size) % FRAME_MODES.size
         prefs.edit().putInt("frame_mode", frameMode).apply()
+    }
+
+    // ---------- управление кнопками пульта ----------
+    var binds by mutableStateOf(loadBinds()); private set
+    private fun loadBinds(): Map<String, String> {
+        val m = LinkedHashMap<String, String>()
+        BIND_ACTIONS.forEach { a -> m[a.key] = prefs.getString("bind_${a.key}", a.def) ?: a.def }
+        return m
+    }
+    private fun saveBinds(m: Map<String, String>) {
+        binds = m
+        val e = prefs.edit()
+        m.forEach { (k, v) -> e.putString("bind_$k", v) }
+        e.apply()
+    }
+    /** Действие, назначенное на кнопку key (короткое/долгое нажатие); null — не назначено. */
+    fun bindFor(key: String, long: Boolean): String? {
+        val want = if (long) "$key:long" else key
+        return binds.entries.firstOrNull { it.value == want }?.key
+    }
+    fun bindLabel(action: String): String =
+        BIND_OPTIONS.firstOrNull { it.first == (binds[action] ?: "none") }?.second ?: "не назначено"
+    /** Сменить привязку действия: перебор свободных вариантов в направлении dir. */
+    fun cycleBind(action: String, dir: Int) {
+        val cur = binds[action] ?: "none"
+        var i = BIND_OPTIONS.indexOfFirst { it.first == cur }.let { if (it < 0) 0 else it }
+        for (step in 1..BIND_OPTIONS.size) {
+            i = ((i + dir) % BIND_OPTIONS.size + BIND_OPTIONS.size) % BIND_OPTIONS.size
+            val v = BIND_OPTIONS[i].first
+            if (v == "none" || binds.none { (k, c) -> k != action && c == v }) {
+                val m = binds.toMutableMap()
+                m[action] = v
+                saveBinds(m)
+                return
+            }
+        }
     }
 
     // Плеер живёт всё время работы приложения: при выходе в гид звук текущего канала продолжает играть.
