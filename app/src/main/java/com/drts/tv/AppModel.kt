@@ -51,6 +51,7 @@ val BIND_ACTIONS = listOf(
     BindAction("historyUp", "История каналов ▲", "предыдущий канал из истории", "up"),
     BindAction("historyDown", "История каналов ▼", "следующий канал из истории", "down"),
     BindAction("info", "Инфо-панель", "показать плашку канала", "info"),
+    BindAction("favorites", "Избранное", "часто просматриваемые каналы (до 10)", "right:long"),
 )
 
 /** Варианты привязки: none + кнопки (обычное и долгое нажатие). */
@@ -339,6 +340,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
 
     /** Запомнить канал как только что просмотренный. */
     fun noteChannel(ch: Channel) {
+        scope.launch(Dispatchers.IO) { db.bumpView(ch.name) }
         if (histPos in histNames.indices && histNames[histPos] == ch.name) return
         val names = ArrayList<String>(HIST_MAX)
         names += ch.name
@@ -359,6 +361,13 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
             if (ch != null) out += ch
         }
         return out
+    }
+
+    /** «Избранное»: чаще всего просматриваемые каналы плейлиста (максимум 10, первый — самый частый). */
+    suspend fun favoritesList(limit: Int = Db.FAV_MAX): List<Channel> {
+        val pl = active ?: return emptyList()
+        return withContext(Dispatchers.IO) { db.channels(pl.id, null, favoritesOnly = true).take(limit) }
+            .also { android.util.Log.d("drtsTV", "favorites: " + it.joinToString { c -> "${c.name}" }) }
     }
 
     /** Шаг по истории: delta = +1 — более ранний канал (вверх), -1 — более свежий (вниз). */
@@ -501,6 +510,29 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         }
         channels = ch
         return ch
+    }
+
+    /** Бэкап настроек: все настройки (prefs), плейлисты с EPG, кнопки и статистика → backupДДММГГ.json. */
+    suspend fun exportBackup(): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = app.getExternalFilesDir(null) ?: app.filesDir
+            val fmt = java.text.SimpleDateFormat("ddMMyy", java.util.Locale.US)
+            val f = java.io.File(dir, "backup" + fmt.format(java.util.Date()) + ".json")
+            val root = org.json.JSONObject()
+            root.put("app", "drtsTV")
+            root.put("version", BuildConfig.VERSION_NAME)
+            root.put("created", System.currentTimeMillis())
+            val pjson = org.json.JSONObject()
+            prefs.all.forEach { (k, v) -> pjson.put(k, v.toString()) }
+            root.put("prefs", pjson)
+            root.put("playlists", db.playlistsJson())
+            val views = org.json.JSONArray()
+            db.viewCounts().forEach { (n, cnt) -> views.put(org.json.JSONObject().put("name", n).put("cnt", cnt)) }
+            root.put("views", views)
+            f.writeText(root.toString(2), Charsets.UTF_8)
+            android.util.Log.i("drtsTV", "backup -> ${f.absolutePath} (${f.length()} Б)")
+            f.absolutePath
+        }.onFailure { android.util.Log.w("drtsTV", "backup error: $it") }.getOrNull()
     }
 
     /** Полный цикл: скачать плейлист, сохранить, загрузить EPG. */

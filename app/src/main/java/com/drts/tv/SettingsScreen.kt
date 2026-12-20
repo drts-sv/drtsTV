@@ -90,7 +90,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
         "Помощь" to "подсказка по кнопкам",
     )
     val rows: List<String> = when (section) {
-        0 -> listOf("pl", "add", "epg", "period", "autostart", "check", "editor")
+        0 -> listOf("pl", "add", "epg", "period", "autostart", "editor", "check", "backup")
         1 -> listOf("clock", "osd", "frame", "accent")
         2 -> BIND_ACTIONS.map { "bind_" + it.key } + "seek"
         3 -> listOf("ab_ver", "ab_build", "ab_author", "ab_gh", "ab_lic", "ab_self")
@@ -106,6 +106,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
     var chOk by remember { mutableIntStateOf(0) }
     var chBad by remember { mutableStateOf<List<ChannelCheck.Bad>>(emptyList()) }
     var chJob by remember { mutableStateOf<Job?>(null) }
+    var backupMsg by remember { mutableStateOf("") }
 
     fun checkToggle() {
         if (chRunning) { chJob?.cancel(); chJob = null; chRunning = false; return }
@@ -205,6 +206,13 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
             "period", "autostart" -> {}   // значения меняются только стрелками
             "check" -> openWin("check")
             "editor" -> editorOpen = true
+            "backup" -> {
+                backupMsg = "сохраняю…"
+                chScope.launch {
+                    val pth = model.exportBackup()
+                    backupMsg = if (pth != null) "сохранено: $pth" else "не удалось сохранить"
+                }
+            }
             "clock" -> openWin("clock")
             "osd", "frame", "accent" -> {}
             "help" -> showHelp = true
@@ -487,6 +495,18 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                 title = "Проверка каналов",
                                 hint = "пройти по всем каналам и найти нерабочие (поток + первый сегмент)",
                                 focused = !inRail && row == 6,
+                                trailing = "OK",
+                            )
+
+                            Spacer(Modifier.height(12.dp))
+                            GroupTitle("Бэкап")
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[7]),
+                                title = "Сохранить бэкап настроек в файл",
+                                hint = backupMsg.ifBlank {
+                                    "все настройки, плейлист с EPG, кнопки и статистика → backupДДММГГ.json в папке приложения"
+                                },
+                                focused = !inRail && row == 7,
                                 trailing = "OK",
                             )
                         }

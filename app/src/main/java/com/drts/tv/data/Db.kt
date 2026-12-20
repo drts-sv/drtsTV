@@ -200,7 +200,19 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
             sb.append(" AND group_id=?")
             args += groupId.toString()
         }
-        if (favoritesOnly) sb.append(" AND favorite=1")
+        if (favoritesOnly) {
+            // «Избранное» — отмеченные ★ плюс чаще всего просматриваемые (статистика), максимум 10;
+            // первый — самый частый просмотр.
+            val vc = viewCounts().toMap()
+            return channels(playlistId, null, favoritesOnly = false, includeHidden = includeHidden)
+                .filter { it.favorite || (vc[it.name] ?: 0) > 0 }
+                .sortedWith(
+                    compareByDescending<Channel> { vc[it.name] ?: 0 }
+                        .thenByDescending { it.favorite }
+                        .thenBy { it.num }
+                )
+                .take(FAV_MAX)
+        }
         sb.append(" ORDER BY num, name")
         val out = mutableListOf<Channel>()
         readableDatabase.rawQuery(sb.toString(), args.toTypedArray()).use { c ->
@@ -591,13 +603,12 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
     }
     // ---------- статистика просмотров каналов (для «Избранного») ----------
     fun bumpView(name: String, at: Long = System.currentTimeMillis()) {
+        // без UPSERT: на Android 9 SQLite 3.22 не понимает ON CONFLICT
         runCatching {
-            writableDatabase.execSQL(
-                "INSERT INTO views(name, cnt, last_at) VALUES(?, 1, ?) " +
-                    "ON CONFLICT(name) DO UPDATE SET cnt = cnt + 1, last_at = ?",
-                arrayOf(name, at.toString(), at.toString())
-            )
-        }
+            val d = writableDatabase
+            d.execSQL("INSERT OR IGNORE INTO views(name, cnt, last_at) VALUES(?, 0, 0)", arrayOf(name))
+            d.execSQL("UPDATE views SET cnt = cnt + 1, last_at = ? WHERE name = ?", arrayOf(at.toString(), name))
+        }.onFailure { android.util.Log.w("drtsTV", "bumpView error: $it") }
     }
 
     /** Имя канала → сколько раз смотрели (по убыванию частоты). */
@@ -610,6 +621,23 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         }
         return out
     }
+
+    /** Все строки playlists в JSON (для бэкапа настроек). */
+    fun playlistsJson(): org.json.JSONArray {
+        val arr = org.json.JSONArray()
+        runCatching {
+            readableDatabase.rawQuery("SELECT * FROM playlists ORDER BY id", null).use { c ->
+                while (c.moveToNext()) {
+                    val o = org.json.JSONObject()
+                    for (i in 0 until c.columnCount) o.put(c.getColumnName(i), c.getString(i) ?: "")
+                    arr.put(o)
+                }
+            }
+        }
+        return arr
+    }
+
+    companion object { const val FAV_MAX = 10 }
 
 }
 

@@ -168,6 +168,8 @@ internal class PlayerState(initial: PlayTarget) {
     var lastOkUp by mutableStateOf(0L)
     var histOpen by mutableStateOf(false)
     var histSel by mutableIntStateOf(0)
+    var favOpen by mutableStateOf(false)
+    var favSel by mutableIntStateOf(0)
     var detailFresh by mutableStateOf(false)
     var centerAt by mutableStateOf(0L)
     var centerLongFired by mutableStateOf(false)
@@ -208,6 +210,17 @@ fun PlayerOverlay(
     var histItems by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var histProgs by remember { mutableStateOf<Map<Long, Program>>(emptyMap()) }
     var histJob by remember { mutableStateOf<Job?>(null) }
+    var favItems by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    var favProgs by remember { mutableStateOf<Map<Long, Program>>(emptyMap()) }
+    var favJob by remember { mutableStateOf<Job?>(null) }
+    // звёздочка избранного / лого обновляются, если канал правили в редакторе
+    LaunchedEffect(model.channels) {
+        model.channels.firstOrNull { it.id == channel.id }?.let { ch ->
+            if (ch.favorite != channel.favorite || ch.logo != channel.logo || ch.name != channel.name) {
+                channel = channel.copy(favorite = ch.favorite, logo = ch.logo, name = ch.name)
+            }
+        }
+    }
     val detailScroll = rememberScrollState()
     val detailStep = with(LocalDensity.current) { 140.dp.toPx() }
     LaunchedEffect(detailProg) { if (detailProg != null) detailScroll.scrollTo(0) }
@@ -396,9 +409,31 @@ fun PlayerOverlay(
     }
 
     /** Выполнить действие, назначенное на кнопку пульта (Настройки → Управление). */
+    /** «Избранное»: чаще всего просматриваемые каналы (до 10) — панель в стиле недавних. */
+    fun openFavs() {
+        scope.launch {
+            val items = model.favoritesList()
+            if (items.isEmpty()) return@launch
+            favItems = items
+            favSel = items.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
+            favProgs = emptyMap()
+            favOpen = true
+            scope.launch {
+                val m = model.currentPrograms(items.map { it.id }, System.currentTimeMillis())
+                if (favOpen) favProgs = m
+            }
+            favJob?.cancel()
+            favJob = scope.launch {
+                delay(7000)
+                favOpen = false
+            }
+        }
+    }
+
     fun runAction(act: String) {
         when (act) {
             "chlist" -> openList()
+            "favorites" -> openFavs()
             "guide" -> onOpenGuide()
             "historyUp" -> historyBrowse(-1)
             "historyDown" -> historyBrowse(1)
@@ -557,6 +592,7 @@ fun PlayerOverlay(
         val token = BackHub.push {
             when {
                 helpOpen -> helpOpen = false
+                favOpen -> { favOpen = false; favJob?.cancel() }
                 histOpen -> { histOpen = false; histJob?.cancel() }
                 detailProg != null -> detailProg = null
                 listOpen -> if (listGroupOpen) listGroupOpen = false else listOpen = false
@@ -779,7 +815,19 @@ fun PlayerOverlay(
                         return@onPreviewKeyEvent when (code) {
                             KeyEvent.KEYCODE_DPAD_UP -> { groupSel = (groupSel - 1 + n) % n; true }
                             KeyEvent.KEYCODE_DPAD_DOWN -> { groupSel = (groupSel + 1) % n; true }
-                            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> { listGroupOpen = false; true }
+                            // OK или ► — открываем каналы выбранной группы
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                val gid = groupEntries.getOrNull(groupSel)?.first
+                                listGroupOpen = false
+                                listGroupId = gid
+                                listChannels = emptyList()
+                                listProgs = emptyMap()
+                                listSel = 0
+                                loadList(gid)
+                                true
+                            }
+                            // ◄ — закрыть меню групп, остаёмся на текущем списке
+                            KeyEvent.KEYCODE_DPAD_LEFT -> { listGroupOpen = false; true }
                             else -> true
                         }
                     }
@@ -796,6 +844,23 @@ fun PlayerOverlay(
                         KeyEvent.KEYCODE_DPAD_RIGHT -> true
                         else -> false
                     }
+                }
+
+                // «Избранное» (долгое ►): ↑↓ — выбор, OK — переключить, BACK/◄/► — закрыть
+                if (favOpen) {
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent true
+                    favJob?.cancel()
+                    when (code) {
+                        KeyEvent.KEYCODE_DPAD_UP -> favSel = (favSel - 1).coerceAtLeast(0)
+                        KeyEvent.KEYCODE_DPAD_DOWN -> favSel = (favSel + 1).coerceAtMost((favItems.size - 1).coerceAtLeast(0))
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
+                            val ch = favItems.getOrNull(favSel)
+                            favOpen = false
+                            if (ch != null && ch.id != channel.id) load(ch, null)
+                        }
+                        else -> favOpen = false
+                    }
+                    return@onPreviewKeyEvent true
                 }
 
                 // ---------- переназначаемые кнопки (Настройки → Управление) ----------
@@ -908,7 +973,7 @@ fun PlayerOverlay(
         )
 
         // любое меню/окно/уход в гид — все плашки информации скрыты
-        val menusOpen = !active || osdHidden || listOpen || helpOpen || histOpen || detailProg != null
+        val menusOpen = !active || osdHidden || listOpen || helpOpen || histOpen || favOpen || detailProg != null
 
         // ---------- ожидание потока (загрузка/буферизация) ----------
         if (buffering && !menusOpen && error == null) {
@@ -974,20 +1039,32 @@ fun PlayerOverlay(
             }
         }
 
-        // ↑↓ — карточки истории каналов: текущий по центру, новее — сверху, старее — снизу
-        if (histOpen && histItems.isNotEmpty()) {
+        // ↑↓ — карточки истории каналов: текущий по центру, новее — сверху, старее — снизу.
+        // «Избранное» (долгое ►) — в том же стиле, по статистике просмотров.
+        val cardsOpen = histOpen || favOpen
+        val cardsItems = if (favOpen) favItems else histItems
+        val cardsProgs = if (favOpen) favProgs else histProgs
+        val cardsSel = if (favOpen) favSel else histSel
+        if (cardsOpen && cardsItems.isNotEmpty()) {
             val itemH = 88.dp
             Box(
                 Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f * model.osdAlpha)),
                 contentAlignment = Alignment.Center
             ) {
+                if (favOpen) {
+                    Text(
+                        "★  Избранное · чаще всего смотрите",
+                        color = C.Accent, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 20.dp)
+                    )
+                }
                 Box(Modifier.height(itemH * 5), contentAlignment = Alignment.TopCenter) {
                     Column(
-                        Modifier.offset(y = itemH * (2 - histSel) + 4.dp),
+                        Modifier.offset(y = itemH * (2 - cardsSel) + 4.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        histItems.forEachIndexed { i, ch ->
-                            val sel = i == histSel
+                        cardsItems.forEachIndexed { i, ch ->
+                            val sel = i == cardsSel
                             Row(
                                 Modifier.width(460.dp).height(itemH - 8.dp)
                                     .clip(RoundedCornerShape(16.dp))
@@ -1015,7 +1092,7 @@ fun PlayerOverlay(
                                         fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis
                                     )
-                                    val hp = histProgs[ch.id]
+                                    val hp = cardsProgs[ch.id]
                                     if (hp != null) {
                                         Text(
                                             hp.title.ifBlank { "Без названия" },
@@ -1023,6 +1100,10 @@ fun PlayerOverlay(
                                             fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                }
+                                if (ch.favorite) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("★", color = if (sel) C.OnAccent else C.Accent, fontSize = 15.sp)
                                 }
                             }
                         }
