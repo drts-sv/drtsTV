@@ -9,7 +9,14 @@ plugins {
 }
 
 val gitHash: String = try {
-    providers.exec { commandLine("git", "rev-parse", "--short", "HEAD") }.standardOutput.asText.get().trim()
+    // providers.exec на Windows-сборке падает молча — запускаем git напрямую
+    val proc = ProcessBuilder("git", "rev-parse", "--short", "HEAD")
+        .directory(rootDir)
+        .redirectErrorStream(true)
+        .start()
+    val out = proc.inputStream.bufferedReader().readText()
+    proc.waitFor()
+    out.trim().lineSequence().firstOrNull()?.takeIf { it.isNotBlank() } ?: "unknown"
 } catch (e: Exception) { "unknown" }
 val buildDate: String = SimpleDateFormat("dd.MM.yyyy", Locale.US).format(Date())
 
