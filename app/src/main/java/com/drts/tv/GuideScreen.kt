@@ -290,7 +290,7 @@ fun GuideScreen(
                             centerLongFired = false
                             holdJob?.cancel()
                             holdJob = scope.launch {
-                                delay(550)
+                                delay(450)
                                 if (!centerLongFired) {
                                     centerLongFired = true
                                     (if (area == Area.GRID) selSlots.getOrNull(selProg)?.prog else selSlots.firstOrNull { now in it.start until it.end }?.prog)

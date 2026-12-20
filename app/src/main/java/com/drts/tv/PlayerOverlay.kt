@@ -134,75 +134,86 @@ internal fun friendlyStreamError(e: PlaybackException): String {
     }
 }
 
+/**
+ * Состояние плеера вынесено в класс: локальных переменных в PlayerOverlay было больше,
+ * чем допускает верификатор ART (VerifyError на Android 9), теперь в методе один стейт.
+ */
+internal class PlayerState(initial: PlayTarget) {
+    var channel by mutableStateOf(initial.channel)
+    var archiveProg by mutableStateOf(if (initial.archive) initial.program else null)
+    var urlIdx by mutableIntStateOf(0)
+    var errorNet by mutableStateOf(false)   // ошибка сетевого уровня — сменить UA при повторе
+    var retryN by mutableIntStateOf(0)
+    var buffering by mutableStateOf(true)
+    var archPos by mutableLongStateOf(0L)
+    var archWin by mutableLongStateOf(0L)
+    var archWinEnd by mutableLongStateOf(0L)
+    var archOpenAt by mutableLongStateOf(0L)
+    var archPosAt by mutableLongStateOf(0L)
+    var archRefAt by mutableLongStateOf(0L)
+    var archPaused by mutableStateOf(false)
+    var archDur by mutableLongStateOf(0L)
+    var osdTick by mutableIntStateOf(0)
+    var seekOpen by mutableStateOf(false)
+    var playingNow by mutableStateOf(true)
+    var osd by mutableStateOf(true)
+    var listOpen by mutableStateOf(false)
+    var listSel by mutableIntStateOf(0)
+    var listGroupOpen by mutableStateOf(false)
+    var groupSel by mutableIntStateOf(0)
+    var listLoading by mutableStateOf(false)
+    var digits by mutableStateOf("")
+    var helpOpen by mutableStateOf(false)
+    var helpSel by mutableIntStateOf(1)
+    var lastOkUp by mutableStateOf(0L)
+    var histOpen by mutableStateOf(false)
+    var histSel by mutableIntStateOf(0)
+    var detailFresh by mutableStateOf(false)
+    var centerAt by mutableStateOf(0L)
+    var centerLongFired by mutableStateOf(false)
+    var keyLongFired by mutableStateOf(false)
+}
+
 @Composable
 fun PlayerOverlay(
     model: AppModel,
     initial: PlayTarget,
     active: Boolean = true,
+    osdHidden: Boolean = false,   // видео играет, но OSD плеера скрыт (поверх — настройки)
     onOpenGuide: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onClose: () -> Unit = {},
 ) {
+    val st = remember { PlayerState(initial) }
+    with(st) {
     val focus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
 
-    var channel by remember { mutableStateOf(initial.channel) }
     LaunchedEffect(channel.id) { model.setLastChannel(channel.id, channel.name) }
-    var archiveProg by remember { mutableStateOf(if (initial.archive) initial.program else null) }
     // флаг для индикатора обновления телепрограммы: он ставится левее значка «архив», не поверх него
     LaunchedEffect(initial.archive, archiveProg != null) {
         model.archiveActive = archiveProg != null || initial.archive
     }
     DisposableEffect(Unit) { onDispose { model.archiveActive = false } }
     var urls by remember { mutableStateOf<List<String>>(emptyList()) }
-    var urlIdx by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
-    var errorNet by remember { mutableStateOf(false) }   // ошибка сетевого уровня — сменить UA при повторе
-    var retryN by remember { mutableIntStateOf(0) }
-    var buffering by remember { mutableStateOf(true) }
-    var archPos by remember { mutableLongStateOf(0L) }
-    var archWin by remember { mutableLongStateOf(0L) }
-    var archWinEnd by remember { mutableLongStateOf(0L) }
-    var archOpenAt by remember { mutableLongStateOf(0L) }
-    var archPosAt by remember { mutableLongStateOf(0L) }
-    var archRefAt by remember { mutableLongStateOf(0L) }
-    var archPaused by remember { mutableStateOf(false) }
-    var archDur by remember { mutableLongStateOf(0L) }
     var curProg by remember { mutableStateOf<Program?>(initial.program) }
     var seekJob by remember { mutableStateOf<Job?>(null) }
     var archJob by remember { mutableStateOf<Job?>(null) }
-    var osdTick by remember { mutableIntStateOf(0) }
-    var seekOpen by remember { mutableStateOf(false) }
-    var playingNow by remember { mutableStateOf(true) }
-    var osd by remember { mutableStateOf(true) }
-    var listOpen by remember { mutableStateOf(false) }
-    var listSel by remember { mutableIntStateOf(0) }
-    var listGroupOpen by remember { mutableStateOf(false) }
     var listGroupId by remember { mutableStateOf<Long?>(null) }
-    var groupSel by remember { mutableIntStateOf(0) }
     var listChannels by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var listProgs by remember { mutableStateOf<Map<Long, Program>>(emptyMap()) }
-    var listLoading by remember { mutableStateOf(false) }
-    var digits by remember { mutableStateOf("") }
     var detailProg by remember { mutableStateOf<Program?>(null) }
-    var helpOpen by remember { mutableStateOf(false) }
-    var helpSel by remember { mutableIntStateOf(1) }
-    var lastOkUp by remember { mutableStateOf(0L) }
     var okJob by remember { mutableStateOf<Job?>(null) }
-    var histOpen by remember { mutableStateOf(false) }
     var histItems by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var histProgs by remember { mutableStateOf<Map<Long, Program>>(emptyMap()) }
-    var histSel by remember { mutableIntStateOf(0) }
     var histJob by remember { mutableStateOf<Job?>(null) }
-    var detailFresh by remember { mutableStateOf(false) }
     val detailScroll = rememberScrollState()
     val detailStep = with(LocalDensity.current) { 140.dp.toPx() }
     LaunchedEffect(detailProg) { if (detailProg != null) detailScroll.scrollTo(0) }
-    var centerAt by remember { mutableStateOf(0L) }
-    var centerLongFired by remember { mutableStateOf(false) }
     var holdJob by remember { mutableStateOf<Job?>(null) }
-    var keyLongFired by remember { mutableStateOf(false) }
     var keyJob by remember { mutableStateOf<Job?>(null) }
+    var listJob by remember { mutableStateOf<Job?>(null) }
     val listState = rememberLazyListState()
     val groupState = rememberLazyListState()
 
@@ -352,14 +363,36 @@ fun PlayerOverlay(
         }
     }
 
-    /** Открыть список каналов: состояние сбрасываем сразу, чтобы панель не мигала «пусто → загрузка → список». */
+    /** Загрузить каналы и их текущие передачи для панели списка каналов. */
+    fun loadList(gid: Long?) {
+        listJob?.cancel()
+        listLoading = true
+        listJob = scope.launch {
+            try {
+                val chs = model.groupChannels(gid)
+                val progs = model.currentPrograms(chs.map { it.id }, System.currentTimeMillis())
+                android.util.Log.d("drtsTV", "chlist gid=$gid chs=${chs.size} progs=${progs.size}")
+                listChannels = chs
+                listProgs = progs
+                val i = chs.indexOfFirst { it.id == channel.id }
+                listSel = if (i >= 0) i else 0
+                listLoading = false
+            } catch (e: Throwable) {
+                android.util.Log.w("drtsTV", "chlist error: ${e.message}")
+                listLoading = false
+            }
+        }
+    }
+
+    /** Открыть список каналов: данные стартуют сразу, панель не мигает «пусто → загрузка → список». */
     fun openList() {
         listGroupOpen = false
-        listLoading = true
         listChannels = emptyList()
         listProgs = emptyMap()
-        listGroupId = if (channel.favorite && model.groupId == -1L) -1L else channel.groupId
+        val gid = if (channel.favorite && model.groupId == -1L) -1L else channel.groupId
+        listGroupId = gid
         listOpen = true
+        loadList(gid)
     }
 
     /** Выполнить действие, назначенное на кнопку пульта (Настройки → Управление). */
@@ -502,7 +535,7 @@ fun PlayerOverlay(
         else load(initial.channel, null)
     }
     // Фокус возвращается к плееру, когда закрываются окна поверх него.
-    LaunchedEffect(active) { if (active) focus.requestFocus() }
+    LaunchedEffect(active, osdHidden) { if (active && !osdHidden) focus.requestFocus() }
 
     // Авто-повтор: при ошибке потока пробуем снова (2 → 3 → 5 → 8 с). Если ошибка сетевая —
     // меняем User-Agent потока: провайдер выбирает edge-хост по UA, и один UA может попасть
@@ -561,21 +594,10 @@ fun PlayerOverlay(
     }
 
     // быстрый список каналов: при открытии — группа играющего канала + её каналы и передачи
-    LaunchedEffect(listOpen) {
-        if (listOpen) {
-            listGroupOpen = false
-            listLoading = true
-            listChannels = emptyList()
-            // группа определяется по каналу, который смотрит пользователь
-            listGroupId = if (channel.favorite && model.groupId == -1L) -1L else channel.groupId
-            val chs = model.groupChannels(listGroupId)
-            val progs = model.currentPrograms(chs.map { it.id }, System.currentTimeMillis())
-            listChannels = chs
-            listProgs = progs
-            val i = chs.indexOfFirst { it.id == channel.id }
-            listSel = if (i >= 0) i else 0
-            listState.scrollToItem(listSel.coerceAtLeast(0))
-            listLoading = false
+    // данные списка грузит loadList(); тут только прокрутка к текущему каналу после загрузки
+    LaunchedEffect(listOpen, listLoading, listSel) {
+        if (listOpen && !listLoading && listChannels.isNotEmpty()) {
+            runCatching { listState.scrollToItem(listSel.coerceAtLeast(0)) }
         }
     }
     LaunchedEffect(listGroupOpen, groupSel) {
@@ -671,7 +693,7 @@ fun PlayerOverlay(
                             centerLongFired = false
                             holdJob?.cancel()
                             holdJob = scope.launch {
-                                delay(550)
+                                delay(450)
                                 if (!centerLongFired) {
                                     centerLongFired = true
                                     curProg?.let { detailProg = it; detailFresh = true }
@@ -715,7 +737,7 @@ fun PlayerOverlay(
                                 centerLongFired = false
                                 holdJob?.cancel()
                                 holdJob = scope.launch {
-                                    delay(550)
+                                    delay(450)
                                     if (!centerLongFired) {
                                         centerLongFired = true
                                         val ch = listChannels.getOrNull(listSel)
@@ -733,20 +755,12 @@ fun PlayerOverlay(
                             if (!held && !listLoading) {
                                 if (listGroupOpen) {
                                     val gid = groupEntries.getOrNull(groupSel)?.first
-                                    scope.launch {
-                                        listGroupOpen = false
-                                        listLoading = true
-                                        listChannels = emptyList()
-                                        listProgs = emptyMap()
-                                        listGroupId = gid
-                                        val chs = model.groupChannels(gid)
-                                        val progs = model.currentPrograms(chs.map { it.id }, System.currentTimeMillis())
-                                        listChannels = chs
-                                        listProgs = progs
-                                        listSel = 0
-                                        listState.scrollToItem(0)
-                                        listLoading = false
-                                    }
+                                    listGroupOpen = false
+                                    listGroupId = gid
+                                    listChannels = emptyList()
+                                    listProgs = emptyMap()
+                                    listSel = 0
+                                    loadList(gid)
                                 } else {
                                     listOpen = false
                                     model.setGroup(listGroupId)
@@ -810,8 +824,12 @@ fun PlayerOverlay(
                                 if (lAct != null) {
                                     keyJob?.cancel()
                                     keyJob = scope.launch {
-                                        delay(600)
-                                        if (!keyLongFired) { keyLongFired = true; runAction(lAct) }
+                                        delay(480)
+                                        if (!keyLongFired) {
+                                            keyLongFired = true
+                                            android.util.Log.d("drtsTV", "key long $kname -> $lAct")
+                                            runAction(lAct)
+                                        }
                                     }
                                 }
                                 if (sAct != null && lAct == null) runAction(sAct)
@@ -890,7 +908,7 @@ fun PlayerOverlay(
         )
 
         // любое меню/окно/уход в гид — все плашки информации скрыты
-        val menusOpen = !active || listOpen || helpOpen || histOpen || detailProg != null
+        val menusOpen = !active || osdHidden || listOpen || helpOpen || histOpen || detailProg != null
 
         // ---------- ожидание потока (загрузка/буферизация) ----------
         if (buffering && !menusOpen && error == null) {
@@ -942,12 +960,12 @@ fun PlayerOverlay(
             detailProg?.let { prog -> ProgramDetailDialog(prog, channel.name, now, detailScroll, model.osdAlpha) }
         }
 
-        // двойное OK — полупрозрачная подсказка по кнопкам пульта + вход в параметры
-        if (helpOpen) {
+        // двойное OK — подсказка по кнопкам пульта (в стиле OSD-плашек) + вход в параметры
+        FadePanel(visible = helpOpen, duration = 200) {
             Box(Modifier.fillMaxSize()) {
-                RemoteHelpOverlay()
+                RemoteHelpOverlay(model.osdAlpha)
                 Row(
-                    Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp),
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     HelpChip("⚙  Параметры", helpSel == 0)
@@ -1094,6 +1112,8 @@ fun PlayerOverlay(
         }
     }
 }
+
+    }
 
 @Composable
 private fun PlayerOsdPanel(

@@ -1,14 +1,21 @@
 package com.drts.tv
 
 import android.os.Bundle
-import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 
 class MainActivity : ComponentActivity() {
+    private val h = Handler(Looper.getMainLooper())
     private var backDownAt = 0L
+    private var backLongFired = false
+    private val backLong = Runnable {
+        backLongFired = true
+        finish()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -16,22 +23,28 @@ class MainActivity : ComponentActivity() {
         setContent { TvApp() }
     }
 
-    /** BACK целиком перехватываем: короткий — экрану, долгий — выход из приложения. */
+    /** BACK целиком перехватываем: короткий — экрану, долгий (по удержанию, ещё до отпускания) — выход. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_DOWN) {
-                if (event.repeatCount == 0) backDownAt = SystemClock.uptimeMillis()
-                else if (event.repeatCount >= 2) { finish(); return true }
+                if (event.repeatCount == 0) {
+                    backDownAt = android.os.SystemClock.uptimeMillis()
+                    backLongFired = false
+                    h.removeCallbacks(backLong)
+                    h.postDelayed(backLong, BackHub.HOLD_MS)
+                }
                 return true
             }
             if (event.action == KeyEvent.ACTION_UP) {
-                val held = SystemClock.uptimeMillis() - backDownAt
+                h.removeCallbacks(backLong)
+                val held = android.os.SystemClock.uptimeMillis() - backDownAt
                 backDownAt = 0L
-                if (held >= BackHub.HOLD_MS) {
-                    finish()
+                if (backLongFired || held >= BackHub.HOLD_MS) {
+                    if (!backLongFired) finish()
                 } else if (!BackHub.shortBack()) {
                     finish()
                 }
+                backLongFired = false
                 return true
             }
             return true

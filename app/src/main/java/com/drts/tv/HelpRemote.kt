@@ -28,17 +28,19 @@ import androidx.compose.ui.unit.sp
 
 /** Справка по кнопкам пульта с рисунком пульта Mi TV / Mi Box (Android TV). */
 @Composable
-fun RemoteHelpOverlay() {
+fun RemoteHelpOverlay(osdA: Float = 1f) {
+    // как остальные OSD-плашки: снизу, радиус 14 dp, фон панели с прозрачностью OSD, без затемнения экрана
     Box(
-        Modifier.fillMaxSize().background(C.Scrim).padding(bottom = 86.dp),
-        contentAlignment = Alignment.Center
+        Modifier.fillMaxSize().padding(bottom = 76.dp),
+        contentAlignment = Alignment.BottomCenter
     ) {
         Row(
             Modifier
-                .wrapContentSize(Alignment.Center)
-                .clip(RoundedCornerShape(18.dp)).background(C.Panel)
-                .border(1.dp, C.Border, RoundedCornerShape(18.dp))
-                .padding(horizontal = 28.dp, vertical = 20.dp),
+                .wrapContentSize(Alignment.BottomCenter)
+                .padding(horizontal = 24.dp)
+                .clip(RoundedCornerShape(14.dp)).background(C.Panel.copy(alpha = 0.90f * osdA))
+                .border(1.dp, C.Border, RoundedCornerShape(14.dp))
+                .padding(horizontal = 26.dp, vertical = 18.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {

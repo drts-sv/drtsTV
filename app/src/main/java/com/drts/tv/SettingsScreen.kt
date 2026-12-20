@@ -86,12 +86,14 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
         "Плейлист и EPG" to "источники, обновление",
         "Оформление" to "часы, прозрачность, кадр, акцент",
         "Управление" to "кнопки пульта",
+        "О программе" to "версия, автор, лицензии",
         "Помощь" to "подсказка по кнопкам",
     )
     val rows: List<String> = when (section) {
         0 -> listOf("pl", "add", "epg", "period", "autostart", "check", "editor")
         1 -> listOf("clock", "osd", "frame", "accent")
         2 -> BIND_ACTIONS.map { "bind_" + it.key }
+        3 -> listOf("ab_ver", "ab_build", "ab_author", "ab_gh", "ab_lic", "ab_self")
         else -> listOf("help")
     }
 
@@ -268,7 +270,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(C.Bg, C.Bg2)))
+            .background(Brush.verticalGradient(listOf(C.Bg.copy(alpha = 0.80f), C.Bg2.copy(alpha = 0.84f))))
             .onFocusChanged { rootFocus = it.isFocused }
             .focusRequester(focus)
             .focusable()
@@ -538,6 +540,62 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                 color = C.Text2.copy(alpha = 0.75f), fontSize = 12.sp, lineHeight = 17.sp
                             )
                         }
+                        3 -> {
+                            GroupTitle("drtsTV")
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
+                                title = "Версия ${BuildConfig.VERSION_NAME}",
+                                hint = "IPTV-плеер для Android TV: каналы, гид, архив, избранное",
+                                focused = !inRail && row == 0,
+                                trailing = "сборка ${BuildConfig.VERSION_CODE}",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[1]),
+                                title = "Сборка",
+                                hint = "дата и коммит, из которого собран APK",
+                                focused = !inRail && row == 1,
+                                trailing = "${BuildConfig.BUILD_DATE} · ${BuildConfig.GIT_HASH}",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[2]),
+                                title = "Автор",
+                                hint = "личный проект, для собственного использования",
+                                focused = !inRail && row == 2,
+                                trailing = "drts-sv",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[3]),
+                                title = "GitHub",
+                                hint = "исходники и история изменений",
+                                focused = !inRail && row == 3,
+                                trailing = "github.com/drts-sv/drtsTV",
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            GroupTitle("Лицензии")
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[4]),
+                                title = "Сторонние компоненты",
+                                hint = "AndroidX (Core, Activity, Compose UI / Foundation / Material3), Media3 / ExoPlayer (HLS, UI), Kotlin, kotlinx.coroutines — Apache License 2.0",
+                                focused = !inRail && row == 4,
+                                trailing = "Apache 2.0",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[5]),
+                                title = "Программа drtsTV",
+                                hint = "личный некоммерческий проект, предоставляется «как есть», без гарантий; исходный код — на GitHub автора",
+                                focused = !inRail && row == 5,
+                                trailing = "© drts-sv",
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "Тексты лицензий сторонних компонентов: apache.org/licenses/LICENSE-2.0",
+                                color = C.Text2.copy(alpha = 0.75f), fontSize = 12.sp, lineHeight = 17.sp
+                            )
+                        }
                         else -> {
                             GroupTitle("Пульт")
                             SettingCard(
@@ -577,7 +635,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
             )
             "clock" -> ClockWindow(model = model, sel = winSel)
         }
-        if (showHelp) RemoteHelpOverlay()
+        if (showHelp) RemoteHelpOverlay(model.osdAlpha)
     }
 }
 

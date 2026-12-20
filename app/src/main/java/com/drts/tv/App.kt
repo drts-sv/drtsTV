@@ -115,7 +115,8 @@ fun TvApp() {
             if (p != null) {
                 PlayerOverlay(
                     model, p,
-                    active = !guideOpen && !settingsOpen && !adding,
+                    active = !guideOpen && !adding,
+                    osdHidden = settingsOpen,
                     onOpenGuide = { guideOpen = true },
                     onOpenSettings = { settingsOpen = true },
                     onClose = { play = null },
