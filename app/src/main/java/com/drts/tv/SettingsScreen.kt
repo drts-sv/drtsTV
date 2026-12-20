@@ -92,7 +92,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
     val rows: List<String> = when (section) {
         0 -> listOf("pl", "add", "epg", "period", "autostart", "check", "editor")
         1 -> listOf("clock", "osd", "frame", "accent")
-        2 -> BIND_ACTIONS.map { "bind_" + it.key }
+        2 -> BIND_ACTIONS.map { "bind_" + it.key } + "seek"
         3 -> listOf("ab_ver", "ab_build", "ab_author", "ab_gh", "ab_lic", "ab_self")
         else -> listOf("help")
     }
@@ -333,6 +333,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                     "osd" -> model.cycleOsd(-1)
                                     "frame" -> model.cycleFrame(-1)
                                     "accent" -> model.cycleAccent(-1)
+                                    "seek" -> model.cycleSeek(-1)
                                     else -> inRail = true
                                 }
                             }
@@ -351,6 +352,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                     "osd" -> model.cycleOsd(1)
                                     "frame" -> model.cycleFrame(1)
                                     "accent" -> model.cycleAccent(1)
+                                    "seek" -> model.cycleSeek(1)
                                     else -> {}
                                 }
                             }
@@ -534,6 +536,15 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                     trailing = "◄ " + model.bindLabel(a.key) + " ►",
                                 )
                             }
+                            Spacer(Modifier.height(10.dp))
+                            GroupTitle("Перемотка")
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[BIND_ACTIONS.size]),
+                                title = "Шаг перемотки",
+                                hint = "на сколько секунд сдвигает ◄ / ► в архиве и в отложенном просмотре",
+                                focused = !inRail && row == BIND_ACTIONS.size,
+                                trailing = "◄ " + model.seekSec + " с ►",
+                            )
                             Spacer(Modifier.height(10.dp))
                             Text(
                                 "◄► — выбрать кнопку для действия (долгое — удержание ~0,6 с). Одна кнопка — одно действие: занятая привязка снимается с другого пункта.",

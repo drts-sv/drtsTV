@@ -640,9 +640,9 @@ fun PlayerOverlay(
                         when (code) {
                             KeyEvent.KEYCODE_BACK -> return@onPreviewKeyEvent false
                             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND,
-                            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> seekBy(-10_000L)
+                            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> seekBy(-model.seekSec * 1000L)
                             KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
-                            KeyEvent.KEYCODE_MEDIA_NEXT -> seekBy(10_000L)
+                            KeyEvent.KEYCODE_MEDIA_NEXT -> seekBy(model.seekSec * 1000L)
                             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
                             KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                             KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> togglePause()
@@ -1057,6 +1057,7 @@ fun PlayerOverlay(
                 archDur = archDur,
                 playingNow = playingNow,
                 osdA = model.osdAlpha,
+                stepSec = model.seekSec,
             )
         }
 
@@ -1252,6 +1253,7 @@ private fun SeekPanel(
     archDur: Long,
     playingNow: Boolean,
     osdA: Float = 1f,
+    stepSec: Int = 10,
 ) {
     val arc = archiveProg
     val total = archDur.coerceAtLeast(1L)
@@ -1301,12 +1303,12 @@ private fun SeekPanel(
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (arc != null) {
-                        Text("◄ −10 с", color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.width(14.dp))
-                        Text("+10 с ►", color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.width(14.dp))
-                    } else {
+                    // подсказки направления — всегда: ◄ назад, ► вперёд (шаг настраивается в «Управление»)
+                    Text("◄ −$stepSec с", color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(14.dp))
+                    Text("+$stepSec с ►", color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(14.dp))
+                    if (arc == null) {
                         Text("ЭФИР", color = C.Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(14.dp))
                     }

@@ -33,6 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Прозрачность OSD: множитель фона плашек (1 — непрозрачный). */
+val SEEK_SECS = listOf(5, 10, 20, 30)
 val OSD_ALPHAS = listOf(1f, 0.9f, 0.8f, 0.7f, 0.6f, 0.5f, 0.35f)
 /** Показываем ПРОЗРАЧНОСТЬ: 0 % — плашка плотная, больше — прозрачнее. */
 fun osdPercent(v: Float): String = "${Math.round((1f - v) * 100)} %"
@@ -185,6 +186,16 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     fun cycleOsd(dir: Int) {
         val i = OSD_ALPHAS.indexOfFirst { kotlin.math.abs(it - osdAlpha) < 0.02f }.let { if (it < 0) 0 else it }
         applyOsdAlpha(OSD_ALPHAS[((i + dir) % OSD_ALPHAS.size + OSD_ALPHAS.size) % OSD_ALPHAS.size])
+    }
+
+    /** Шаг перемотки в архиве, секунды (SEEK_SECS). */
+    var seekSec by mutableIntStateOf(prefs.getInt("seek_sec", 10).let { v -> if (v in SEEK_SECS) v else 10 })
+        private set
+
+    fun cycleSeek(dir: Int) {
+        val i = SEEK_SECS.indexOf(seekSec).let { if (it < 0) 1 else it }
+        seekSec = SEEK_SECS[((i + dir) % SEEK_SECS.size + SEEK_SECS.size) % SEEK_SECS.size]
+        prefs.edit().putInt("seek_sec", seekSec).apply()
     }
 
     /** Акцентный цвет интерфейса (см. ACCENTS). */

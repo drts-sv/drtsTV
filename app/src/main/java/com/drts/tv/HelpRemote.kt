@@ -45,18 +45,6 @@ fun RemoteHelpOverlay(osdA: Float = 1f) {
         ) {
             Column {
                 HelpBlock(
-                    "ГИД (телегид)",
-                    listOf(
-                        "↑ ↓" to "выбор канала",
-                        "►" to "передачи выбранного канала",
-                        "OK" to "смотреть канал",
-                        "удерж. OK" to "подробное описание передачи",
-                        "◄" to "категории (группы) каналов",
-                        "BACK" to "закрыть гид (к плееру)",
-                    )
-                )
-                Spacer(Modifier.height(8.dp))
-                HelpBlock(
                     "ПЛЕЕР",
                     listOf(
                         "↑ ↓" to "канал по истории просмотров",
@@ -68,8 +56,20 @@ fun RemoteHelpOverlay(osdA: Float = 1f) {
                         "0–9" to "номер канала",
                         "Настройки → Управление" to "любая кнопка на любое действие",
                         "BACK" to "закрыть список / инфо / описание",
-                        "архив: ▲ ◄ ►" to "▲ — плашка перемотки, ◄ ► — ±10 с, ☰ — гид, BACK — эфир",
+                        "архив: ▲ ◄ ►" to "▲ — плашка перемотки, ◄ назад / ► вперёд (шаг — в «Управление»), ☰ — гид, BACK — эфир",
                         "долгий BACK" to "выход из приложения",
+                    )
+                )
+                Spacer(Modifier.height(8.dp))
+                HelpBlock(
+                    "ГИД (телегид)",
+                    listOf(
+                        "↑ ↓" to "выбор канала",
+                        "►" to "передачи выбранного канала",
+                        "OK" to "смотреть канал",
+                        "удерж. OK" to "подробное описание передачи",
+                        "◄" to "категории (группы) каналов",
+                        "BACK" to "закрыть гид (к плееру)",
                     )
                 )
                 Spacer(Modifier.height(8.dp))
@@ -118,7 +118,7 @@ private fun MiTvRemote() {
     ) {
         // питание (красное)
         Box(Modifier.size(26.dp).clip(CircleShape).background(Color(0xFF4E1B1B)), contentAlignment = Alignment.Center) {
-            Text("⏻", color = Color(0xFFFF7A6B), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            PowerIcon(Color(0xFFFF7A6B), 15.dp)
         }
         Spacer(Modifier.height(5.dp))
         // микрофон (синий)
@@ -159,6 +159,34 @@ private fun MiTvRemote() {
         }
         Spacer(Modifier.height(10.dp))
         Text("mi", color = C.Text2.copy(alpha = 0.45f), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** Иконка питания: разомкнутое кольцо + вертикальная черта сверху (без шрифтовых глифов). */
+@Composable
+private fun PowerIcon(color: Color, size: androidx.compose.ui.unit.Dp) {
+    androidx.compose.foundation.Canvas(Modifier.size(size)) {
+        val w = this.size.minDimension
+        val sw = w * 0.11f
+        val r = w * 0.34f
+        val cx = this.size.width / 2f
+        val cy = this.size.height / 2f + w * 0.05f
+        drawArc(
+            color = color, startAngle = -60f, sweepAngle = 300f, useCenter = false,
+            topLeft = androidx.compose.ui.geometry.Offset(cx - r, cy - r),
+            size = androidx.compose.ui.geometry.Size(r * 2f, r * 2f),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                width = sw,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+        )
+        drawLine(
+            color = color,
+            start = androidx.compose.ui.geometry.Offset(cx, cy - r * 1.5f),
+            end = androidx.compose.ui.geometry.Offset(cx, cy - r * 0.1f),
+            strokeWidth = sw,
+            cap = androidx.compose.ui.graphics.StrokeCap.Round
+        )
     }
 }
 
