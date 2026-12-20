@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 /** Локальная база: плейлисты, группы, каналы, EPG. Без Room — один файл, ручной SQL. */
-class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_tv.db", null, 3) {
+class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_tv.db", null, 4) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -71,6 +71,7 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX idx_prog_ch_start ON programs(channel_id, start_utc)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS views(name TEXT PRIMARY KEY, cnt INTEGER NOT NULL DEFAULT 0, last_at INTEGER NOT NULL DEFAULT 0)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -85,6 +86,9 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
             runCatching { db.execSQL("ALTER TABLE channels ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0") }
         }
         db.execSQL("DROP TABLE IF EXISTS programs_new")
+        if (oldVersion < 4) {
+            runCatching { db.execSQL("CREATE TABLE IF NOT EXISTS views(name TEXT PRIMARY KEY, cnt INTEGER NOT NULL DEFAULT 0, last_at INTEGER NOT NULL DEFAULT 0)") }
+        }
     }
 
     // ---------- playlists ----------
@@ -585,6 +589,28 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         }
         return GroupStats(total, fav, per)
     }
+    // ---------- статистика просмотров каналов (для «Избранного») ----------
+    fun bumpView(name: String, at: Long = System.currentTimeMillis()) {
+        runCatching {
+            writableDatabase.execSQL(
+                "INSERT INTO views(name, cnt, last_at) VALUES(?, 1, ?) " +
+                    "ON CONFLICT(name) DO UPDATE SET cnt = cnt + 1, last_at = ?",
+                arrayOf(name, at.toString(), at.toString())
+            )
+        }
+    }
+
+    /** Имя канала → сколько раз смотрели (по убыванию частоты). */
+    fun viewCounts(): List<Pair<String, Int>> {
+        val out = ArrayList<Pair<String, Int>>()
+        runCatching {
+            readableDatabase.rawQuery("SELECT name, cnt FROM views ORDER BY cnt DESC, last_at DESC", null).use { c ->
+                while (c.moveToNext()) out += c.getString(0) to c.getInt(1)
+            }
+        }
+        return out
+    }
+
 }
 
 /** Счётчики каналов для меню групп. */
