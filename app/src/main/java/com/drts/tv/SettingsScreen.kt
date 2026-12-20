@@ -553,6 +553,11 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                         }
                         3 -> {
                             GroupTitle("drtsTV")
+                            androidx.compose.foundation.Image(
+                                painter = androidx.compose.ui.res.painterResource(R.drawable.logo_about),
+                                contentDescription = "drtsTV",
+                                modifier = Modifier.size(84.dp).padding(bottom = 10.dp)
+                            )
                             SettingCard(
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
                                 title = "Версия ${BuildConfig.VERSION_NAME}",
