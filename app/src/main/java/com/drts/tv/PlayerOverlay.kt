@@ -1077,6 +1077,7 @@ fun PlayerOverlay(
                 listState = listState,
                 groupState = groupState,
                 osdA = model.osdAlpha,
+                listLeft = model.binds["chlist"]?.startsWith("left") == true,
             )
         }
 
@@ -1379,15 +1380,20 @@ private fun ChannelListPanel(
     listState: LazyListState,
     groupState: LazyListState,
     osdA: Float = 1f,
+    listLeft: Boolean = false,   // список слева (открывается левой кнопкой), описание тогда справа
 ) {
         val curGroupName = groupEntries.firstOrNull { it.first == listGroupId }?.second ?: "Каналы"
         val selCh = listChannels.getOrNull(listSel) ?: channel
         val selProg = listProgs[selCh.id] ?: if (selCh.id == channel.id) curProg else null
-        Row(Modifier.fillMaxSize()) {
-            // плашка слева внизу: что играет (превью выбранного канала)
-            // плашка слева: описание выделенной передачи на всю высоту окна
+val descPanel: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
+                        // описание выделенной передачи на всю высоту окна (сторона, противоположная списку)
             Column(
-                Modifier.weight(1f).fillMaxHeight().padding(start = 24.dp, top = 20.dp, bottom = 12.dp)
+                Modifier.weight(1f).fillMaxHeight().padding(
+                    start = if (listLeft) 0.dp else 24.dp,
+                    end = if (listLeft) 24.dp else 0.dp,
+                    top = 20.dp, bottom = 12.dp
+                ),
+                horizontalAlignment = if (listLeft) Alignment.End else Alignment.Start
             ) {
                 if (!listLoading) {
                     val desc = selProg?.desc.orEmpty().trim()
@@ -1408,7 +1414,9 @@ private fun ChannelListPanel(
                     }
                 }
             }
-            // список справа: каналы группы или сами группы
+        }
+        val listPanel: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
+            // список каналов или группы (слева/справа — по кнопке, которой открывается)
             Column(
                 Modifier
                     .width(480.dp)
@@ -1535,6 +1543,11 @@ private fun ChannelListPanel(
                     modifier = Modifier.padding(horizontal = 24.dp)
                 )
             }
+        
+        }
+        Row(Modifier.fillMaxSize()) {
+            if (listLeft) listPanel() else descPanel()
+            if (listLeft) descPanel() else listPanel()
         }
 }
 
