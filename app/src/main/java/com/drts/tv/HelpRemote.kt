@@ -29,39 +29,75 @@ import androidx.compose.ui.unit.sp
 /** Пункт справки: плашка клавиши, пояснение и кнопки пульта для подсветки. */
 data class HelpRow(val keys: String, val text: String, val btn: Set<String>)
 
-val HELP_GROUPS: List<Pair<String, List<HelpRow>>> = listOf(
-    "ПЛЕЕР" to listOf(
-        HelpRow("↑ ↓", "канал по истории просмотров", setOf("up", "down")),
-        HelpRow("►", "список каналов (переназначается)", setOf("right")),
-        HelpRow("► (долгое)", "избранное — чаще всего просматриваемые (до 10)", setOf("right")),
-        HelpRow("список: ◄ / OK", "◄ — группы (↑↓ выбор, OK или ► — каналы группы)", setOf("left", "ok")),
-        HelpRow("◄ (долгое)", "гид программ (звук не прерывается)", setOf("left")),
-        HelpRow("OK", "показать / скрыть информацию", setOf("ok")),
-        HelpRow("двойное OK", "подсказка по кнопкам и параметры", setOf("ok")),
-        HelpRow("удерж. OK", "подробное описание передачи", setOf("ok")),
-        HelpRow("0–9", "номер канала", emptySet()),
-        HelpRow("Настройки → Управление", "любая кнопка на любое действие", emptySet()),
-        HelpRow("BACK", "закрыть список / инфо / описание", setOf("back")),
-        HelpRow("архив: ▲ ◄ ►", "▲ — плашка перемотки, ◄ назад / ► вперёд (шаг — в «Управление»), ☰ — гид, BACK — эфир", setOf("up", "left", "right")),
-        HelpRow("долгий BACK", "выход из приложения", setOf("back")),
-    ),
-    "ГИД (телегид)" to listOf(
-        HelpRow("↑ ↓", "выбор канала", setOf("up", "down")),
-        HelpRow("►", "передачи выбранного канала", setOf("right")),
-        HelpRow("OK", "смотреть канал", setOf("ok")),
-        HelpRow("удерж. OK", "подробное описание передачи", setOf("ok")),
-        HelpRow("◄", "категории (группы) каналов", setOf("left")),
-        HelpRow("BACK", "закрыть гид (к плееру)", setOf("back")),
-    ),
+/** Подпись привязки кнопки, как она задана в «Настройки → Управление». */
+fun bindText(b: String?): String = when (b) {
+    "left" -> "◄"
+    "left:long" -> "◄ (долгое)"
+    "right" -> "►"
+    "right:long" -> "► (долгое)"
+    "up" -> "▲"
+    "up:long" -> "▲ (долгое)"
+    "down" -> "▼"
+    "down:long" -> "▼ (долгое)"
+    "menu" -> "☰"
+    "guide" -> "GUIDE"
+    "info" -> "i"
+    else -> "не назначено"
+}
+
+/** Кнопки схемы пульта для подсветки по значению привязки. */
+fun bindBtns(b: String?): Set<String> = when {
+    b == null || b == "none" -> emptySet()
+    b.startsWith("left") -> setOf("left")
+    b.startsWith("right") -> setOf("right")
+    b.startsWith("up") -> setOf("up")
+    b.startsWith("down") -> setOf("down")
+    b.startsWith("menu") -> setOf("menu")
+    else -> emptySet()
+}
+
+private val BIND_HINTS = mapOf(
+    "chlist" to "список каналов (◄ — группы, OK/► — каналы группы)",
+    "guide" to "гид программ (звук не прерывается)",
+    "historyUp" to "предыдущий канал по истории",
+    "historyDown" to "следующий канал по истории",
+    "info" to "плашка канала (инфо)",
+    "favorites" to "избранное — чаще всего просматриваемые (до 10)",
+)
+
+/** Пункты справки «ПЛЕЕР»: переназначаемые кнопки — как настроено, затем постоянные. */
+fun helpPlayerRows(binds: Map<String, String>): List<HelpRow> {
+    val out = ArrayList<HelpRow>()
+    BIND_ACTIONS.forEach { a ->
+        val v = binds[a.key] ?: a.def
+        out += HelpRow(bindText(v), BIND_HINTS[a.key] ?: a.label, bindBtns(v))
+    }
+    out += HelpRow("OK", "показать / скрыть информацию", setOf("ok"))
+    out += HelpRow("двойное OK", "подсказка по кнопкам и параметры", setOf("ok"))
+    out += HelpRow("удерж. OK", "подробное описание передачи", setOf("ok"))
+    out += HelpRow("BACK", "закрыть список / инфо / описание · в архиве — вернуться в эфир", setOf("back"))
+    out += HelpRow("долгий BACK", "выход из приложения", setOf("back"))
+    return out
+}
+
+private val HELP_GUIDE_ROWS = listOf(
+    HelpRow("↑ ↓", "выбор канала", setOf("up", "down")),
+    HelpRow("►", "передачи выбранного канала", setOf("right")),
+    HelpRow("OK", "смотреть канал", setOf("ok")),
+    HelpRow("удерж. OK", "подробное описание передачи", setOf("ok")),
+    HelpRow("◄", "категории (группы) каналов", setOf("left")),
+    HelpRow("BACK", "закрыть гид (к плееру)", setOf("back")),
 )
 
 /** Все пункты справки одним списком (индекс = позиция выделения). */
-val HELP_FLAT: List<HelpRow> = HELP_GROUPS.flatMap { it.second }
+fun helpFlat(binds: Map<String, String>): List<HelpRow> = helpPlayerRows(binds) + HELP_GUIDE_ROWS
 
 /** Справка по кнопкам пульта с рисунком пульта Mi TV / Mi Box (Android TV). */
 @Composable
-fun RemoteHelpOverlay(osdA: Float = 1f, sel: Int = -1) {
-    val hl = HELP_FLAT.getOrNull(sel)?.btn ?: emptySet()
+fun RemoteHelpOverlay(osdA: Float = 1f, sel: Int = -1, binds: Map<String, String> = emptyMap()) {
+    val groups = listOf("ПЛЕЕР" to helpPlayerRows(binds), "ГИД (телегид)" to HELP_GUIDE_ROWS)
+    val flat = groups.flatMap { it.second }
+    val hl = flat.getOrNull(sel)?.btn ?: emptySet()
     // как остальные OSD-плашки: снизу, радиус 14 dp, фон панели с прозрачностью OSD, без затемнения экрана
     Box(
         Modifier.fillMaxSize().padding(bottom = 76.dp),
@@ -78,7 +114,7 @@ fun RemoteHelpOverlay(osdA: Float = 1f, sel: Int = -1) {
         ) {
             Column {
                 var idx = 0
-                HELP_GROUPS.forEachIndexed { gi, (title, rows) ->
+                groups.forEachIndexed { gi, (title, rows) ->
                     if (gi > 0) Spacer(Modifier.height(8.dp))
                     Text(title, color = C.Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(4.dp))
@@ -111,7 +147,7 @@ private fun HelpRowView(r: HelpRow, sel: Boolean) {
     ) {
         Text(
             r.keys,
-            color = if (sel) C.Text else C.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+            color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium,
             modifier = Modifier
                 .width(108.dp)
                 .clip(RoundedCornerShape(6.dp))
@@ -173,10 +209,13 @@ private fun MiTvRemote(hl: Set<String>) {
         }
         Spacer(Modifier.height(10.dp))
         // ряд: МЕНЮ · BACK · HOME
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Halo(26.dp, "menu" in hl) { RemoteButton("☰", 26) }
-            Halo(26.dp, "back" in hl) { RemoteButton("←", 26) }
-            Halo(26.dp, "home" in hl) { RemoteButton("○", 26) }
+        Box(contentAlignment = Alignment.Center) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                RemoteButton("☰", 26)
+                RemoteButton("←", 26)
+                RemoteButton("○", 26)
+            }
+            RowGlow(hl)
         }
         Spacer(Modifier.height(10.dp))
         // вертикальная клавиша громкости
@@ -235,6 +274,30 @@ private fun DpadGlow(hl: Set<String>) {
         if ("down" in hl) glow(c.x, c.y + off)
         if ("left" in hl) glow(c.x - off, c.y)
         if ("right" in hl) glow(c.x + off, c.y)
+    }
+}
+
+/** Ореолы на ряду ☰ ← ○ (рисуются поверх, размер ряда не меняют). */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.RowGlow(hl: Set<String>) {
+    if (hl.none { it == "menu" || it == "back" || it == "home" }) return
+    androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
+        // ряд: 3 кнопки по 26 dp с зазором 8 dp → ширина 94 dp; центры: 13, 47, 81
+        val u = this.size.width / 94f
+        val cy = this.size.height / 2f
+        val rad = 16f * u
+        fun glow(cx: Float) {
+            drawCircle(
+                brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                    listOf(C.Accent.copy(alpha = 0.90f), C.Accent.copy(alpha = 0.25f), Color.Transparent),
+                    center = androidx.compose.ui.geometry.Offset(cx, cy), radius = rad
+                ),
+                radius = rad, center = androidx.compose.ui.geometry.Offset(cx, cy)
+            )
+        }
+        if ("menu" in hl) glow(13f * u)
+        if ("back" in hl) glow(47f * u)
+        if ("home" in hl) glow(81f * u)
     }
 }
 

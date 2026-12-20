@@ -700,7 +700,7 @@ fun PlayerOverlay(
                 // открыта подсказка по кнопкам — ←→ переключают пункты, OK активирует, остальное игнорируем
                 if (helpOpen) {
                     if (ev.type == KeyEventType.KeyDown) {
-                        val n = HELP_FLAT.size
+                        val n = helpFlat(model.binds).size
                         when (code) {
                             // ↑↓ — по пунктам справки (и дальше на кнопки внизу)
                             KeyEvent.KEYCODE_DPAD_UP -> helpSel = if (helpSel > 0) helpSel - 1 else n + 1
@@ -1043,8 +1043,8 @@ fun PlayerOverlay(
         // двойное OK — подсказка по кнопкам пульта (в стиле OSD-плашек) + вход в параметры
         FadePanel(visible = helpOpen, duration = 200) {
             Box(Modifier.fillMaxSize()) {
-                RemoteHelpOverlay(model.osdAlpha, helpSel)
-                val hn = HELP_FLAT.size
+                RemoteHelpOverlay(model.osdAlpha, helpSel, model.binds)
+                val hn = helpFlat(model.binds).size
                 Row(
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
