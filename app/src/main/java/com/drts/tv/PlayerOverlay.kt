@@ -638,9 +638,10 @@ fun PlayerOverlay(
 
     // быстрый список каналов: при открытии — группа играющего канала + её каналы и передачи
     // данные списка грузит loadList(); тут только прокрутка к текущему каналу после загрузки
-    LaunchedEffect(listOpen, listLoading, listSel) {
+    LaunchedEffect(listOpen, listLoading, listGroupId) {
+        // только после загрузки данных (не на каждый шаг выбора — иначе список «перестраивается»)
         if (listOpen && !listLoading && listChannels.isNotEmpty()) {
-            runCatching { listState.scrollToItem(listSel.coerceAtLeast(0)) }
+            runCatching { listState.scrollToItem((listSel - 2).coerceAtLeast(0)) }
         }
     }
     LaunchedEffect(listGroupOpen, groupSel) {
@@ -863,17 +864,23 @@ fun PlayerOverlay(
 
                 // «Избранное» (долгое ►): ↑↓ — выбор, OK — переключить, BACK/◄/► — закрыть
                 if (favOpen) {
+                    // отпускание и автоповтор удержанной кнопки не закрывают панель
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent true
+                    if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                    // любой шаг продлевает автозакрытие
                     favJob?.cancel()
+                    favJob = scope.launch { delay(7000); if (favOpen) favOpen = false }
                     when (code) {
                         KeyEvent.KEYCODE_DPAD_UP -> favSel = (favSel - 1).coerceAtLeast(0)
                         KeyEvent.KEYCODE_DPAD_DOWN -> favSel = (favSel + 1).coerceAtMost((favItems.size - 1).coerceAtLeast(0))
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
                             val ch = favItems.getOrNull(favSel)
                             favOpen = false
+                            favJob?.cancel()
                             if (ch != null && ch.id != channel.id) load(ch, null)
                         }
-                        else -> favOpen = false
+                        KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> { favOpen = false; favJob?.cancel() }
+                        else -> {}
                     }
                     return@onPreviewKeyEvent true
                 }
