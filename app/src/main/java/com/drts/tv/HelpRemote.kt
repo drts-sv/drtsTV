@@ -26,9 +26,42 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/** Пункт справки: плашка клавиши, пояснение и кнопки пульта для подсветки. */
+data class HelpRow(val keys: String, val text: String, val btn: Set<String>)
+
+val HELP_GROUPS: List<Pair<String, List<HelpRow>>> = listOf(
+    "ПЛЕЕР" to listOf(
+        HelpRow("↑ ↓", "канал по истории просмотров", setOf("up", "down")),
+        HelpRow("►", "список каналов (переназначается)", setOf("right")),
+        HelpRow("► (долгое)", "избранное — чаще всего просматриваемые (до 10)", setOf("right")),
+        HelpRow("список: ◄ / OK", "◄ — группы (↑↓ выбор, OK или ► — каналы группы)", setOf("left", "ok")),
+        HelpRow("◄ (долгое)", "гид программ (звук не прерывается)", setOf("left")),
+        HelpRow("OK", "показать / скрыть информацию", setOf("ok")),
+        HelpRow("двойное OK", "подсказка по кнопкам и параметры", setOf("ok")),
+        HelpRow("удерж. OK", "подробное описание передачи", setOf("ok")),
+        HelpRow("0–9", "номер канала", emptySet()),
+        HelpRow("Настройки → Управление", "любая кнопка на любое действие", emptySet()),
+        HelpRow("BACK", "закрыть список / инфо / описание", setOf("back")),
+        HelpRow("архив: ▲ ◄ ►", "▲ — плашка перемотки, ◄ назад / ► вперёд (шаг — в «Управление»), ☰ — гид, BACK — эфир", setOf("up", "left", "right")),
+        HelpRow("долгий BACK", "выход из приложения", setOf("back")),
+    ),
+    "ГИД (телегид)" to listOf(
+        HelpRow("↑ ↓", "выбор канала", setOf("up", "down")),
+        HelpRow("►", "передачи выбранного канала", setOf("right")),
+        HelpRow("OK", "смотреть канал", setOf("ok")),
+        HelpRow("удерж. OK", "подробное описание передачи", setOf("ok")),
+        HelpRow("◄", "категории (группы) каналов", setOf("left")),
+        HelpRow("BACK", "закрыть гид (к плееру)", setOf("back")),
+    ),
+)
+
+/** Все пункты справки одним списком (индекс = позиция выделения). */
+val HELP_FLAT: List<HelpRow> = HELP_GROUPS.flatMap { it.second }
+
 /** Справка по кнопкам пульта с рисунком пульта Mi TV / Mi Box (Android TV). */
 @Composable
-fun RemoteHelpOverlay(osdA: Float = 1f) {
+fun RemoteHelpOverlay(osdA: Float = 1f, sel: Int = -1) {
+    val hl = HELP_FLAT.getOrNull(sel)?.btn ?: emptySet()
     // как остальные OSD-плашки: снизу, радиус 14 dp, фон панели с прозрачностью OSD, без затемнения экрана
     Box(
         Modifier.fillMaxSize().padding(bottom = 76.dp),
@@ -44,69 +77,55 @@ fun RemoteHelpOverlay(osdA: Float = 1f) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
-                HelpBlock(
-                    "ПЛЕЕР",
-                    listOf(
-                        "↑ ↓" to "канал по истории просмотров",
-                        "►" to "список каналов (переназначается)",
-                        "► (долгое)" to "избранное — чаще всего просматриваемые (до 10)",
-                        "список: ◄ / OK" to "◄ — группы (↑↓ выбор, OK или ► — каналы группы)",
-                        "◄ (долгое)" to "гид программ (звук не прерывается)",
-                        "OK" to "показать / скрыть информацию",
-                        "двойное OK" to "подсказка по кнопкам и параметры",
-                        "удерж. OK" to "подробное описание передачи",
-                        "0–9" to "номер канала",
-                        "Настройки → Управление" to "любая кнопка на любое действие",
-                        "BACK" to "закрыть список / инфо / описание",
-                        "архив: ▲ ◄ ►" to "▲ — плашка перемотки, ◄ назад / ► вперёд (шаг — в «Управление»), ☰ — гид, BACK — эфир",
-                        "долгий BACK" to "выход из приложения",
-                    )
-                )
+                var idx = 0
+                HELP_GROUPS.forEachIndexed { gi, (title, rows) ->
+                    if (gi > 0) Spacer(Modifier.height(8.dp))
+                    Text(title, color = C.Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    rows.forEach { r ->
+                        HelpRowView(r, sel = sel == idx)
+                        idx += 1
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
-                HelpBlock(
-                    "ГИД (телегид)",
-                    listOf(
-                        "↑ ↓" to "выбор канала",
-                        "►" to "передачи выбранного канала",
-                        "OK" to "смотреть канал",
-                        "удерж. OK" to "подробное описание передачи",
-                        "◄" to "категории (группы) каналов",
-                        "BACK" to "закрыть гид (к плееру)",
-                    )
+                Text(
+                    "↑↓ — выбор пункта · ◄► — Параметры / Закрыть · OK — нажать · BACK — закрыть",
+                    color = C.Text2.copy(alpha = 0.6f), fontSize = 12.sp
                 )
-                Spacer(Modifier.height(8.dp))
-                Text("← → — выбор кнопки · OK — нажать · BACK — закрыть", color = C.Text2.copy(alpha = 0.6f), fontSize = 12.sp)
             }
             Spacer(Modifier.width(34.dp))
-            MiTvRemote()
+            MiTvRemote(hl)
         }
     }
 }
 
 @Composable
-private fun HelpBlock(title: String, rows: List<Pair<String, String>>) {
-    Text(title, color = C.Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-    Spacer(Modifier.height(4.dp))
-    rows.forEach { (k, v) ->
-        Row(Modifier.padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                k,
-                color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .width(108.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(C.Panel2)
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            )
-            Spacer(Modifier.width(12.dp))
-            Text(v, color = C.Text2, fontSize = 14.sp)
-        }
+private fun HelpRowView(r: HelpRow, sel: Boolean) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (sel) C.Accent.copy(alpha = 0.20f) else Color.Transparent)
+            .then(if (sel) Modifier.border(1.dp, C.Accent, RoundedCornerShape(8.dp)) else Modifier)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            r.keys,
+            color = if (sel) C.Text else C.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+            modifier = Modifier
+                .width(108.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(if (sel) C.Accent.copy(alpha = 0.35f) else C.Panel2)
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(r.text, color = if (sel) C.Text else C.Text2, fontSize = 14.sp)
     }
 }
 
-/** Схема пульта Mi TV (по фото): питание, микрофон, круглый D-pad, mi / BACK / HOME, громкость. */
+/** Схема пульта Mi TV: питание, микрофон, круглый D-pad, mi / BACK / HOME, громкость. */
 @Composable
-private fun MiTvRemote() {
+private fun MiTvRemote(hl: Set<String>) {
     val body = Color(0xFF1B1D21)
     val key = Color(0xFF0E1013)
     Column(
@@ -119,35 +138,45 @@ private fun MiTvRemote() {
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // питание (красное)
-        Box(Modifier.size(26.dp).clip(CircleShape).background(Color(0xFF4E1B1B)), contentAlignment = Alignment.Center) {
-            PowerIcon(Color(0xFFFF7A6B), 15.dp)
+        Halo(26.dp, hl.any { it == "power" }) {
+            Box(Modifier.size(26.dp).clip(CircleShape).background(Color(0xFF4E1B1B)), contentAlignment = Alignment.Center) {
+                PowerIcon(Color(0xFFFF7A6B), 15.dp)
+            }
         }
         Spacer(Modifier.height(5.dp))
         // микрофон (синий)
-        Box(Modifier.size(24.dp).clip(CircleShape).background(key), contentAlignment = Alignment.Center) {
-            Text("🎙", color = Color(0xFF4FA3FF), fontSize = 11.sp)
+        Halo(26.dp, "mic" in hl) {
+            Box(Modifier.size(26.dp).clip(CircleShape).background(key), contentAlignment = Alignment.Center) {
+                Text("🎙", color = Color(0xFF4FA3FF), fontSize = 12.sp)
+            }
         }
         Spacer(Modifier.height(8.dp))
         // круг D-pad с центральной кнопкой
-        Box(
-            Modifier.size(94.dp).clip(CircleShape).background(key).border(1.dp, C.Border, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("▲", color = C.Accent.copy(alpha = 0.65f), fontSize = 11.sp, modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp))
-            Text("▼", color = C.Accent.copy(alpha = 0.65f), fontSize = 11.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp))
-            Text("◄", color = C.Accent.copy(alpha = 0.65f), fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterStart).padding(start = 6.dp))
-            Text("►", color = C.Accent.copy(alpha = 0.65f), fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterEnd).padding(end = 6.dp))
+        Box(contentAlignment = Alignment.Center) {
             Box(
-                Modifier.size(40.dp).clip(CircleShape).background(body).border(1.dp, C.Border, CircleShape),
+                Modifier.size(94.dp).clip(CircleShape).background(key).border(1.dp, C.Border, CircleShape),
                 contentAlignment = Alignment.Center
-            ) { Text("OK", color = C.Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+            ) {
+                Text("▲", color = if ("up" in hl) C.Text else C.Accent.copy(alpha = 0.65f), fontSize = 11.sp, modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp))
+                Text("▼", color = if ("down" in hl) C.Text else C.Accent.copy(alpha = 0.65f), fontSize = 11.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp))
+                Text("◄", color = if ("left" in hl) C.Text else C.Accent.copy(alpha = 0.65f), fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterStart).padding(start = 6.dp))
+                Text("►", color = if ("right" in hl) C.Text else C.Accent.copy(alpha = 0.65f), fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterEnd).padding(end = 6.dp))
+                Halo(40.dp, "ok" in hl) {
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape).background(body).border(if ("ok" in hl) 2.dp else 1.dp, if ("ok" in hl) C.Accent else C.Border, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) { Text("OK", color = C.Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                }
+            }
+            // ореолы на направлениях D-pad
+            DpadGlow(hl)
         }
         Spacer(Modifier.height(10.dp))
         // ряд: МЕНЮ · BACK · HOME
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            RemoteButton("☰")
-            RemoteButton("←")
-            RemoteButton("○")
+            Halo(26.dp, "menu" in hl) { RemoteButton("☰", 26) }
+            Halo(26.dp, "back" in hl) { RemoteButton("←", 26) }
+            Halo(26.dp, "home" in hl) { RemoteButton("○", 26) }
         }
         Spacer(Modifier.height(10.dp))
         // вертикальная клавиша громкости
@@ -161,6 +190,51 @@ private fun MiTvRemote() {
         }
         Spacer(Modifier.height(10.dp))
         Text("mi", color = C.Text2.copy(alpha = 0.45f), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** Светящийся ореол вокруг выделенной кнопки: фиксированный размер, чтобы схема не «прыгала». */
+@Composable
+private fun Halo(size: androidx.compose.ui.unit.Dp, on: Boolean, content: @Composable () -> Unit) {
+    Box(Modifier.size(size + 12.dp), contentAlignment = Alignment.Center) {
+        if (on) {
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                val r = this.size.minDimension / 2f
+                drawCircle(
+                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                        listOf(C.Accent.copy(alpha = 0.85f), C.Accent.copy(alpha = 0.22f), Color.Transparent),
+                        center = center, radius = r
+                    ),
+                    radius = r, center = center
+                )
+            }
+        }
+        content()
+    }
+}
+
+/** Ореолы на стрелках D-pad (▲ ▼ ◄ ►), вынесены в слой поверх круга. */
+@Composable
+private fun DpadGlow(hl: Set<String>) {
+    if (hl.none { it == "up" || it == "down" || it == "left" || it == "right" }) return
+    androidx.compose.foundation.Canvas(Modifier.size(94.dp)) {
+        val d = this.size.minDimension
+        val c = center
+        val off = d * 0.30f
+        val rad = d * 0.17f
+        fun glow(x: Float, y: Float) {
+            drawCircle(
+                brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                    listOf(C.Accent.copy(alpha = 0.90f), C.Accent.copy(alpha = 0.25f), Color.Transparent),
+                    center = androidx.compose.ui.geometry.Offset(x, y), radius = rad
+                ),
+                radius = rad, center = androidx.compose.ui.geometry.Offset(x, y)
+            )
+        }
+        if ("up" in hl) glow(c.x, c.y - off)
+        if ("down" in hl) glow(c.x, c.y + off)
+        if ("left" in hl) glow(c.x - off, c.y)
+        if ("right" in hl) glow(c.x + off, c.y)
     }
 }
 
@@ -193,17 +267,10 @@ private fun PowerIcon(color: Color, size: androidx.compose.ui.unit.Dp) {
 }
 
 @Composable
-private fun RemoteButton(symbol: String, label: String = "") {
+private fun RemoteButton(symbol: String, size: Int = 26) {
+    // тот же размер, что у круглых кнопок питания/микрофона
     Box(
-        Modifier.size(34.dp).clip(CircleShape).background(Color(0xFF181B20)),
+        Modifier.size(size.dp).clip(CircleShape).background(Color(0xFF181B20)),
         contentAlignment = Alignment.Center
-    ) { Text(symbol, color = C.Accent, fontSize = 13.sp) }
-}
-
-@Composable
-private fun Digit(d: String) {
-    Box(
-        Modifier.size(34.dp).clip(CircleShape).background(Color(0xFF181B20)),
-        contentAlignment = Alignment.Center
-    ) { Text(d, color = C.Text2, fontSize = 11.sp, fontWeight = FontWeight.Medium) }
+    ) { Text(symbol, color = C.Accent, fontSize = 12.sp) }
 }

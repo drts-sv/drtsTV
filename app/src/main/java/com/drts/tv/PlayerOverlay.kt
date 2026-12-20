@@ -170,6 +170,7 @@ internal class PlayerState(initial: PlayTarget) {
     var histSel by mutableIntStateOf(0)
     var favOpen by mutableStateOf(false)
     var favSel by mutableIntStateOf(0)
+    var backHint by mutableStateOf(false)
     var detailFresh by mutableStateOf(false)
     var centerAt by mutableStateOf(0L)
     var centerLongFired by mutableStateOf(false)
@@ -213,6 +214,7 @@ fun PlayerOverlay(
     var favItems by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var favProgs by remember { mutableStateOf<Map<Long, Program>>(emptyMap()) }
     var favJob by remember { mutableStateOf<Job?>(null) }
+    var backHintJob by remember { mutableStateOf<Job?>(null) }
     // звёздочка избранного / лого обновляются, если канал правили в редакторе
     LaunchedEffect(model.channels) {
         model.channels.firstOrNull { it.id == channel.id }?.let { ch ->
@@ -599,7 +601,12 @@ fun PlayerOverlay(
                 seekOpen -> { seekOpen = false; osd = false }
                 osd -> osd = false
                 archiveProg != null -> load(channel, null)
-                else -> {}
+                else -> {
+                    // закрывать нечего: подсказываем, как выйти из приложения
+                    backHint = true
+                    backHintJob?.cancel()
+                    backHintJob = scope.launch { delay(2600); backHint = false }
+                }
             }
         }
         onDispose { BackHub.remove(token) }
@@ -689,13 +696,21 @@ fun PlayerOverlay(
                     }
                     return@onPreviewKeyEvent true
                 }
+                if (backHint && ev.type == KeyEventType.KeyDown && code != KeyEvent.KEYCODE_BACK) backHint = false
                 // открыта подсказка по кнопкам — ←→ переключают пункты, OK активирует, остальное игнорируем
                 if (helpOpen) {
                     if (ev.type == KeyEventType.KeyDown) {
+                        val n = HELP_FLAT.size
                         when (code) {
-                            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> helpSel = 1 - helpSel
+                            // ↑↓ — по пунктам справки (и дальше на кнопки внизу)
+                            KeyEvent.KEYCODE_DPAD_UP -> helpSel = if (helpSel > 0) helpSel - 1 else n + 1
+                            KeyEvent.KEYCODE_DPAD_DOWN -> helpSel = if (helpSel < n + 1) helpSel + 1 else 0
+                            // ◄ — «Параметры», ► — «Закрыть»
+                            KeyEvent.KEYCODE_DPAD_LEFT -> helpSel = n
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> helpSel = n + 1
                             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
-                                if (helpSel == 0) { helpOpen = false; onOpenSettings() } else helpOpen = false
+                                if (helpSel == n) { helpOpen = false; onOpenSettings() }
+                                else if (helpSel == n + 1) helpOpen = false
                             }
                         }
                     }
@@ -748,7 +763,7 @@ fun PlayerOverlay(
                                 // одиночное нажатие ещё не успело показать OSD
                                 lastOkUp = 0L
                                 okJob?.cancel(); okJob = null
-                                helpSel = 1
+                                helpSel = 0
                                 helpOpen = true
                             } else {
                                 lastOkUp = t
@@ -973,7 +988,7 @@ fun PlayerOverlay(
         )
 
         // любое меню/окно/уход в гид — все плашки информации скрыты
-        val menusOpen = !active || osdHidden || listOpen || helpOpen || histOpen || favOpen || detailProg != null
+        val menusOpen = !active || osdHidden || listOpen || helpOpen || histOpen || favOpen || detailProg != null || backHint
 
         // ---------- ожидание потока (загрузка/буферизация) ----------
         if (buffering && !menusOpen && error == null) {
@@ -1028,13 +1043,28 @@ fun PlayerOverlay(
         // двойное OK — подсказка по кнопкам пульта (в стиле OSD-плашек) + вход в параметры
         FadePanel(visible = helpOpen, duration = 200) {
             Box(Modifier.fillMaxSize()) {
-                RemoteHelpOverlay(model.osdAlpha)
+                RemoteHelpOverlay(model.osdAlpha, helpSel)
+                val hn = HELP_FLAT.size
                 Row(
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    HelpChip("⚙  Параметры", helpSel == 0)
-                    HelpChip("Закрыть", helpSel == 1)
+                    // «Закрыть» — точно по центру экрана, «Параметры» (только иконка) — справа от неё
+                    Spacer(Modifier.width(46.dp))
+                    HelpChip("Закрыть", helpSel == hn + 1)
+                    Text(
+                        "⚙",
+                        color = if (helpSel == hn) C.OnAccent else C.Text,
+                        fontSize = 18.sp,
+                        modifier = Modifier
+                            .width(46.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (helpSel == hn) C.Accent else C.Panel)
+                            .border(1.dp, if (helpSel == hn) C.Accent else C.Border, RoundedCornerShape(12.dp))
+                            .padding(vertical = 10.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
                 }
             }
         }
@@ -1108,6 +1138,27 @@ fun PlayerOverlay(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // ---------- подсказка по BACK (по центру экрана) ----------
+        FadePanel(visible = backHint) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(C.Panel.copy(alpha = 0.94f * model.osdAlpha))
+                        .border(1.dp, C.Border, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 22.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BackGlyph(C.Accent, 24.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "Для закрытия приложения удерживайте кнопку BACK",
+                        color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Medium
+                    )
                 }
             }
         }
@@ -1295,11 +1346,17 @@ private fun PlayerOsdPanel(
                             }
                         }
                     } else {
-                        Text(
-                            if (error != null) error!! + "  ·  OK — повторить · автоповтор 2–8 с" else "Загрузка потока…",
-                            color = if (error != null) Color(0xFFFF6B6B) else C.Text2,
-                            fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (error != null) {
+                                WarnIcon(Color(0xFFFF6B6B), 20.dp)
+                                Spacer(Modifier.width(10.dp))
+                            }
+                            Text(
+                                if (error != null) error!! + "  ·  OK — повторить · автоповтор 2–8 с" else "Загрузка потока…",
+                                color = if (error != null) Color(0xFFFF8A8A) else C.Text2,
+                                fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.width(16.dp))
@@ -1311,14 +1368,21 @@ private fun PlayerOsdPanel(
     }
     if (!show && showErrorBanner) {
         Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.TopCenter) {
-            Text(
-                error!! + "  ·  OK — повторить  ·  автоповтор 2–8 с",
-                color = Color(0xFFFF6B6B), fontSize = 15.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(C.Panel.copy(alpha = 0.9f * osdA))
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            )
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(C.Panel.copy(alpha = 0.92f * osdA))
+                    .border(1.dp, Color(0xFF7A2B2B), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                WarnIcon(Color(0xFFFF6B6B), 20.dp)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    error!! + "  ·  OK — повторить  ·  автоповтор 2–8 с",
+                    color = Color(0xFFFF8A8A), fontSize = 15.sp
+                )
+            }
         }
     }
 
@@ -1438,6 +1502,41 @@ private fun SeekPanel(
 }
 
 /** Плавное появление/скрытие панели OSD. */
+/** Стрелка «назад» (без шрифтовых глифов): линия + уголок. */
+@Composable
+private fun BackGlyph(color: Color, size: androidx.compose.ui.unit.Dp) {
+    androidx.compose.foundation.Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = h * 0.13f
+        val l = w * 0.16f
+        val r = w * 0.88f
+        val cy = h * 0.5f
+        drawLine(color, androidx.compose.ui.geometry.Offset(r, cy), androidx.compose.ui.geometry.Offset(l, cy), sw, androidx.compose.ui.graphics.StrokeCap.Round)
+        val hd = h * 0.30f
+        drawLine(color, androidx.compose.ui.geometry.Offset(l + hd, cy - hd), androidx.compose.ui.geometry.Offset(l, cy), sw, androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(color, androidx.compose.ui.geometry.Offset(l + hd, cy + hd), androidx.compose.ui.geometry.Offset(l, cy), sw, androidx.compose.ui.graphics.StrokeCap.Round)
+    }
+}
+
+/** Треугольник с «!» — значок ошибки на плашке. */
+@Composable
+private fun WarnIcon(color: Color, size: androidx.compose.ui.unit.Dp) {
+    androidx.compose.foundation.Canvas(Modifier.size(size)) {
+        val w = this.size.minDimension
+        val sw = w * 0.10f
+        val tri = androidx.compose.ui.graphics.Path().apply {
+            moveTo(w * 0.5f, w * 0.12f)
+            lineTo(w * 0.94f, w * 0.86f)
+            lineTo(w * 0.06f, w * 0.86f)
+            close()
+        }
+        drawPath(tri, color, style = Stroke(width = sw, join = StrokeJoin.Round))
+        drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.5f, w * 0.38f), androidx.compose.ui.geometry.Offset(w * 0.5f, w * 0.60f), sw, androidx.compose.ui.graphics.StrokeCap.Round)
+        drawCircle(color, radius = sw * 0.72f, center = androidx.compose.ui.geometry.Offset(w * 0.5f, w * 0.74f))
+    }
+}
+
 @Composable
 private fun FadePanel(visible: Boolean, duration: Int = 240, content: @Composable () -> Unit) {
     AnimatedVisibility(
