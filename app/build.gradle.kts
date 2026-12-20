@@ -9,15 +9,20 @@ plugins {
 }
 
 val gitHash: String = try {
-    // providers.exec на Windows-сборке падает молча — запускаем git напрямую
-    val proc = ProcessBuilder("git", "rev-parse", "--short", "HEAD")
-        .directory(rootDir)
-        .redirectErrorStream(true)
-        .start()
-    val out = proc.inputStream.bufferedReader().readText()
-    proc.waitFor()
-    out.trim().lineSequence().firstOrNull()?.takeIf { it.isNotBlank() } ?: "unknown"
+    // читаем .git напрямую: запуск git из Gradle на Windows молча падал и давал "unknown"
+    val gitDir = java.io.File(rootDir, ".git")
+    var head = java.io.File(gitDir, "HEAD").readText().trim()
+    if (head.startsWith("ref:")) {
+        val ref = head.removePrefix("ref:").trim()
+        val f = java.io.File(gitDir, ref)
+        head = if (f.exists()) f.readText().trim() else {
+            val packed = java.io.File(gitDir, "packed-refs")
+            if (packed.exists()) packed.readLines().firstOrNull { it.endsWith(" $ref") }?.substringBefore(" ") ?: "" else ""
+        }
+    }
+    head.take(7).ifBlank { "unknown" }
 } catch (e: Exception) { "unknown" }
+
 val buildDate: String = SimpleDateFormat("dd.MM.yyyy", Locale.US).format(Date())
 
 android {
