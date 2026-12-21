@@ -62,11 +62,15 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
 
     val channels = remember(all, groups, gSel) {
         val gid = groups.getOrNull(gSel)?.id ?: -1L
-        all.filter { it.groupId == gid }
+        // -1 — служебная группа «Избранное»: каналы попадают туда автоматически по звёздочке
+        if (gid == -1L) all.filter { it.favorite } else all.filter { it.groupId == gid }
     }
     val g = groups.getOrNull(gSel)
     val c = channels.getOrNull(cSel)
-    val gMenu = listOf(
+    val gMenu = if (g?.id == -1L) listOf(
+        "Открыть каналы",
+        "Отмена",
+    ) else listOf(
         if (g?.hidden == true) "Показать группу" else "Скрыть группу",
         "Переименовать группу",
         "Выше",
@@ -90,7 +94,8 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
         val (gg, cc) = withContext(Dispatchers.IO) {
             model.db.groups(p.id, includeHidden = true) to model.db.channels(p.id, null, includeHidden = true)
         }
-        groups = gg
+        // сверху всегда группа «Избранное» (id -1): подборка избранных каналов плейлиста
+        groups = listOf(Group(-1L, p.id, "★ Избранное", -1, false)) + gg
         all = cc
         gSel = if (keepG != null) gg.indexOfFirst { it.id == keepG }.let { if (it < 0) 0 else it } else 0
         val gid = gg.getOrNull(gSel)?.id
@@ -140,15 +145,14 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
         val cc = c
         when (win) {
             "g_menu" -> {
-                val idx = winSel
+                val act = gMenu.getOrNull(winSel).orEmpty()
                 win = null
-                when (idx) {
-                    0 -> if (gg != null) edit { model.db.setGroupHidden(gg.id, !gg.hidden) }
-                    1 -> if (gg != null) { win = "g_rename" }
-                    2 -> if (gg != null) edit { model.db.moveGroup(gg, true) }
-                    3 -> if (gg != null) edit { model.db.moveGroup(gg, false) }
-                    4 -> pane = 1
-                    else -> {}
+                when (act) {
+                    "Показать группу", "Скрыть группу" -> if (gg != null && gg.id != -1L) edit { model.db.setGroupHidden(gg.id, !gg.hidden) }
+                    "Переименовать группу" -> if (gg != null && gg.id != -1L) { win = "g_rename" }
+                    "Выше" -> if (gg != null && gg.id != -1L) edit { model.db.moveGroup(gg, true) }
+                    "Ниже" -> if (gg != null && gg.id != -1L) edit { model.db.moveGroup(gg, false) }
+                    "Открыть каналы" -> pane = 1
                 }
             }
             "c_menu" -> {
@@ -221,7 +225,7 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
                 Text("Каналы и группы", color = C.Text, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))
                 Text(
-                    (pl?.name ?: "") + " · групп ${groups.size}, каналов ${all.size}",
+                    (pl?.name ?: "") + " · групп ${groups.count { it.id != -1L }}, каналов ${all.size}",
                     color = C.Text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
@@ -234,7 +238,7 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
                     LazyColumn(Modifier.weight(1f), state = gList) {
                         itemsIndexed(groups, key = { _, it -> it.id }) { i, gr ->
                             val on = pane == 0 && i == gSel
-                            val cnt = all.count { it.groupId == gr.id && !it.hidden }
+                            val cnt = if (gr.id == -1L) all.count { it.favorite } else all.count { it.groupId == gr.id && !it.hidden }
                             Column(
                                 Modifier
                                     .fillMaxWidth()
@@ -274,6 +278,9 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
                     Spacer(Modifier.height(6.dp))
                     if (channels.isEmpty()) {
                         Text("В группе нет каналов", color = C.Text2, fontSize = 15.sp)
+                    }
+                    if (g?.id == -1L && channels.isEmpty()) {
+                        Text("Звёздочкой ★ в меню канала — каналы попадают сюда автоматически", color = C.Text2, fontSize = 13.sp)
                     }
                     LazyColumn(Modifier.weight(1f), state = cList) {
                         itemsIndexed(channels, key = { _, it -> it.id }) { i, ch ->

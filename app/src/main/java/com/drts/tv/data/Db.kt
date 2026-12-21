@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 /** Локальная база: плейлисты, группы, каналы, EPG. Без Room — один файл, ручной SQL. */
-class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_tv.db", null, 4) {
+class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_tv.db", null, 6) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -71,7 +71,10 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX idx_prog_ch_start ON programs(channel_id, start_utc)")
-        db.execSQL("CREATE TABLE IF NOT EXISTS views(name TEXT PRIMARY KEY, cnt INTEGER NOT NULL DEFAULT 0, last_at INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS views(name TEXT PRIMARY KEY, cnt INTEGER NOT NULL DEFAULT 0, last_at INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS days(name TEXT NOT NULL, day INTEGER NOT NULL, ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(name, day))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS fails(name TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_fails_name ON fails(name, at)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -88,6 +91,16 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         db.execSQL("DROP TABLE IF EXISTS programs_new")
         if (oldVersion < 4) {
             runCatching { db.execSQL("CREATE TABLE IF NOT EXISTS views(name TEXT PRIMARY KEY, cnt INTEGER NOT NULL DEFAULT 0, last_at INTEGER NOT NULL DEFAULT 0)") }
+        }
+        if (oldVersion < 5) {
+            // время просмотра канала (мс) — по нему сортируем «Избранное» и считаем долю в %
+            runCatching { db.execSQL("ALTER TABLE views ADD COLUMN ms INTEGER NOT NULL DEFAULT 0") }
+        }
+        if (oldVersion < 6) {
+            // статистика: время по дням (спарклайн) и сбои воспроизведения по каналам
+            runCatching { db.execSQL("CREATE TABLE IF NOT EXISTS days(name TEXT NOT NULL, day INTEGER NOT NULL, ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(name, day))") }
+            runCatching { db.execSQL("CREATE TABLE IF NOT EXISTS fails(name TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT '')") }
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_fails_name ON fails(name, at)") }
         }
     }
 
@@ -204,10 +217,12 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
             // «Избранное» — отмеченные ★ плюс чаще всего просматриваемые (статистика), максимум 10;
             // первый — самый частый просмотр.
             val vc = viewCounts().toMap()
+            val ms = viewMs().toMap()
             return channels(playlistId, null, favoritesOnly = false, includeHidden = includeHidden)
                 .filter { it.favorite || (vc[it.name] ?: 0) > 0 }
                 .sortedWith(
-                    compareByDescending<Channel> { vc[it.name] ?: 0 }
+                    compareByDescending<Channel> { ms[it.name] ?: 0L }
+                        .thenByDescending { vc[it.name] ?: 0 }
                         .thenByDescending { it.favorite }
                         .thenBy { it.num }
                 )
@@ -586,19 +601,30 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
 
     fun groupStats(playlistId: Long): GroupStats {
         var total = 0
-        var fav = 0
         val per = HashMap<Long, Int>()
         readableDatabase.rawQuery(
-            "SELECT group_id, COUNT(*), SUM(favorite) FROM channels WHERE playlist_id=? AND hidden=0 GROUP BY group_id",
+            "SELECT group_id, COUNT(*) FROM channels WHERE playlist_id=? AND hidden=0 GROUP BY group_id",
             arrayOf(playlistId.toString())
         ).use { c ->
             while (c.moveToNext()) {
                 val n = c.getInt(1)
                 per[c.getLong(0)] = n
                 total += n
-                fav += c.getInt(2)
             }
         }
+        // «Избранное» — то же правило, что и в самом списке избранного:
+        // отмеченные ★ плюс каналы с историей просмотров, не больше FAV_MAX
+        val vc = viewCounts().toMap()
+        var fav = 0
+        readableDatabase.rawQuery(
+            "SELECT name, favorite FROM channels WHERE playlist_id=? AND hidden=0",
+            arrayOf(playlistId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                if (c.getInt(1) == 1 || (vc[c.getString(0)] ?: 0) > 0) fav++
+            }
+        }
+        if (fav > FAV_MAX) fav = FAV_MAX
         return GroupStats(total, fav, per)
     }
     // ---------- статистика просмотров каналов (для «Избранного») ----------
@@ -609,6 +635,160 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
             d.execSQL("INSERT OR IGNORE INTO views(name, cnt, last_at) VALUES(?, 0, 0)", arrayOf(name))
             d.execSQL("UPDATE views SET cnt = cnt + 1, last_at = ? WHERE name = ?", arrayOf(at.toString(), name))
         }.onFailure { android.util.Log.w("drtsTV", "bumpView error: $it") }
+    }
+
+    /** Время просмотра канала: прибавляем накопленные миллисекунды. */
+    fun addViewMs(name: String, ms: Long) {
+        if (ms <= 0) return
+        runCatching {
+            val d = writableDatabase
+            d.execSQL("INSERT OR IGNORE INTO views(name, cnt, last_at, ms) VALUES(?, 0, 0, 0)", arrayOf(name))
+            d.execSQL("UPDATE views SET ms = ms + ? WHERE name = ?", arrayOf(ms.toString(), name))
+            val day = System.currentTimeMillis() / 86_400_000L
+            d.execSQL("INSERT OR IGNORE INTO days(name, day, ms) VALUES(?, ?, 0)", arrayOf(name, day.toString()))
+            d.execSQL("UPDATE days SET ms = ms + ? WHERE name = ? AND day = ?", arrayOf(ms.toString(), name, day.toString()))
+        }.onFailure { android.util.Log.w("drtsTV", "addViewMs error: $it") }
+    }
+
+    /** Сбой воспроизведения канала (ошибка потока / переподключение). */
+    fun addFail(name: String, kind: String = "") {
+        if (name.isBlank()) return
+        runCatching {
+            writableDatabase.execSQL(
+                "INSERT INTO fails(name, at, kind) VALUES(?, ?, ?)",
+                arrayOf(name, System.currentTimeMillis().toString(), kind)
+            )
+        }.onFailure { android.util.Log.w("drtsTV", "addFail error: $it") }
+    }
+
+    /** Экран статистики: по каналу — сессии, время (мс), последний просмотр, сбои. */
+    fun statsRows(): List<StatRow> {
+        val fails = HashMap<String, Int>()
+        runCatching {
+            readableDatabase.rawQuery("SELECT name, COUNT(*) FROM fails GROUP BY name", null).use { c ->
+                while (c.moveToNext()) fails[c.getString(0)] = c.getInt(1)
+            }
+        }
+        val out = ArrayList<StatRow>()
+        runCatching {
+            readableDatabase.rawQuery(
+                "SELECT name, cnt, ms, last_at FROM views ORDER BY ms DESC, cnt DESC", null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val n = c.getString(0)
+                    out += StatRow(n, c.getInt(1), c.getLong(2), c.getLong(3), fails[n] ?: 0)
+                }
+            }
+        }
+        return out
+    }
+
+    /** Время просмотра по дням за последние [daysN] дней: имя канала → список мс по дням (от старого к новому). */
+    fun daysMs(daysN: Int = 14): Map<String, LongArray> {
+        val today = System.currentTimeMillis() / 86_400_000L
+        val from = today - daysN + 1
+        val map = HashMap<String, LongArray>()
+        runCatching {
+            readableDatabase.rawQuery(
+                "SELECT name, day, ms FROM days WHERE day >= ?", arrayOf(from.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val n = c.getString(0)
+                    val idx = (c.getLong(1) - from).toInt()
+                    if (idx in 0 until daysN) {
+                        val arr = map.getOrPut(n) { LongArray(daysN) }
+                        arr[idx] += c.getLong(2)
+                    }
+                }
+            }
+        }
+        return map
+    }
+
+    /** Сбои по дням за последние [daysN] дней: имя канала → счётчики по дням. */
+    fun failDays(daysN: Int = 14): Map<String, IntArray> {
+        val today = System.currentTimeMillis() / 86_400_000L
+        val from = today - daysN + 1
+        val map = HashMap<String, IntArray>()
+        runCatching {
+            readableDatabase.rawQuery(
+                "SELECT name, at FROM fails WHERE at >= ?", arrayOf((from * 86_400_000L).toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val n = c.getString(0)
+                    val idx = (c.getLong(1) / 86_400_000L - from).toInt()
+                    if (idx in 0 until daysN) {
+                        val arr = map.getOrPut(n) { IntArray(daysN) }
+                        arr[idx] += 1
+                    }
+                }
+            }
+        }
+        return map
+    }
+
+    /** Восстановление из бэкапа: playlists, views, fails (дополняем/заменяем). */
+    fun restorePlaylists(arr: org.json.JSONArray) {
+        val d = writableDatabase
+        d.beginTransaction()
+        try {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val v = ContentValues()
+                val cols = d.rawQuery("PRAGMA table_info(playlists)", null).use { c ->
+                    val l = ArrayList<String>()
+                    while (c.moveToNext()) l += c.getString(1)
+                    l
+                }
+                cols.forEach { col -> if (o.has(col)) v.put(col, o.optString(col, "")) }
+                val id = o.optString("id", "").toLongOrNull()
+                if (id != null && id > 0) v.put("id", id)
+                d.insertWithOnConflict("playlists", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            d.setTransactionSuccessful()
+        } finally { d.endTransaction() }
+    }
+
+    fun restoreViews(arr: org.json.JSONArray) {
+        val d = writableDatabase
+        d.beginTransaction()
+        try {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val n = o.optString("name", "")
+                if (n.isBlank()) continue
+                val cnt = o.optInt("cnt", 0)
+                val ms = o.optLong("ms", 0L)
+                val last = o.optLong("last_at", 0L)
+                d.execSQL("INSERT OR IGNORE INTO views(name, cnt, last_at, ms) VALUES(?, 0, 0, 0)", arrayOf(n))
+                d.execSQL("UPDATE views SET cnt = MAX(cnt, ?), ms = MAX(ms, ?), last_at = MAX(last_at, ?) WHERE name = ?",
+                    arrayOf(cnt.toString(), ms.toString(), last.toString(), n))
+            }
+            d.setTransactionSuccessful()
+        } finally { d.endTransaction() }
+    }
+
+    /** Имя канала → время просмотра в мс. */
+    fun viewMs(): List<Pair<String, Long>> {
+        val out = ArrayList<Pair<String, Long>>()
+        runCatching {
+            readableDatabase.rawQuery("SELECT name, ms FROM views ORDER BY ms DESC", null).use { c ->
+                while (c.moveToNext()) out += c.getString(0) to c.getLong(1)
+            }
+        }
+        return out
+    }
+
+    /** Имя канала → доля времени просмотра в процентах от общего времени. */
+    fun viewShare(): Map<String, Int> {
+        val rows = viewMs()
+        val total = rows.sumOf { it.second }
+        if (total <= 0L) return emptyMap()
+        val m = HashMap<String, Int>()
+        rows.forEach { (n, ms) ->
+            if (ms > 0) m[n] = ((ms * 100.0) / total).toInt().coerceAtLeast(1)
+        }
+        return m
     }
 
     /** Имя канала → сколько раз смотрели (по убыванию частоты). */
@@ -640,6 +820,9 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
     companion object { const val FAV_MAX = 10 }
 
 }
+
+/** Строка статистики канала. */
+data class StatRow(val name: String, val cnt: Int, val ms: Long, val lastAt: Long, val fails: Int)
 
 /** Счётчики каналов для меню групп. */
 data class GroupStats(val total: Int, val favorites: Int, val perGroup: Map<Long, Int>)

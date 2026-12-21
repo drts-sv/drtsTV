@@ -9,10 +9,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Box
@@ -24,6 +22,7 @@ import com.drts.tv.data.Program
 import androidx.compose.foundation.ScrollState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.layout.Row
@@ -74,6 +73,8 @@ fun TvApp() {
     var guideOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
+    var statsOpen by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
     var play by remember { mutableStateOf<PlayTarget?>(null) }
 
     // Нет плейлистов — сразу экран добавления
@@ -115,20 +116,28 @@ fun TvApp() {
             if (p != null) {
                 PlayerOverlay(
                     model, p,
-                    active = !guideOpen && !adding,
+                    active = !guideOpen && !adding && !statsOpen && !searchOpen,
                     osdHidden = settingsOpen,
                     onOpenGuide = { guideOpen = true },
                     onOpenSettings = { settingsOpen = true },
+                    onOpenSearch = { searchOpen = true },
                     onClose = { play = null },
                 )
             }
-            if (adding) {
+            if (searchOpen) {
+                ImdbSearchScreen(model, channelId = play?.channel?.id, onBack = { searchOpen = false })
+            } else if (statsOpen) {
+                StatsScreen(model, onBack = { statsOpen = false })
+            } else if (adding) {
                 AddPlaylistScreen(
                     model,
                     onBack = if (model.playlists.isEmpty()) null else ({ adding = false })
                 )
             } else if (settingsOpen) {
-                SettingsScreen(model, onBack = { settingsOpen = false }, onAdd = { adding = true })
+                SettingsScreen(
+                    model, onBack = { settingsOpen = false }, onAdd = { adding = true },
+                    onStats = { statsOpen = true },
+                )
             } else if (guideOpen) {
                 GuideScreen(
                     model = model,
@@ -136,7 +145,6 @@ fun TvApp() {
                         play = PlayTarget(ch, prog, arch)
                         guideOpen = false
                     },
-                    onSettings = { guideOpen = false; settingsOpen = true },
                     onClose = { guideOpen = false },
                 )
             }
@@ -150,6 +158,9 @@ fun TvApp() {
 
         // Индикатор обновления телепрограммы: «Обновление телепрограммы…» → сворачивается в иконку с кольцом
         EpgUpdateBadge(active = model.epgStage != null, percent = model.epgPercent, archiveActive = model.archiveActive)
+
+        // круглый прогресс долгого нажатия (BACK — выход, прочие кнопки — их действие)
+        LongPressRingOverlay()
 
         model.syncError?.let { err ->
             ErrorBanner(err) { model.syncError = null }
@@ -183,17 +194,46 @@ fun Dots(color: Color = C.Accent, dot: Dp = 11.dp) {
 
 @Composable
 fun SyncOverlay(stage: String) {
-    Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
-        Column(
+    // обновление плейлиста: сначала окно, через 2.5 с сворачивается в плашку с кольцом (как телепрограмма)
+    var collapsed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(2500); collapsed = true }
+    val pct = Regex("(\\d+)%").find(stage)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    if (!collapsed) {
+        Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(C.Panel)
+                    .padding(horizontal = 36.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("drtsTV", color = C.Accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text(stage, color = C.Text, fontSize = 16.sp, modifier = Modifier.padding(top = 10.dp))
+                Dots()
+            }
+        }
+        return
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
+        Row(
             Modifier
-                .clip(RoundedCornerShape(14.dp))
-                .background(C.Panel)
-                .padding(horizontal = 36.dp, vertical = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(end = 22.dp, bottom = 18.dp)
+                .height(38.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(Color(0xFF15181C).copy(alpha = 0.43f))
+                .border(1.dp, Color.White.copy(alpha = 0.04f), RoundedCornerShape(11.dp)),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("drtsTV", color = C.Accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text(stage, color = C.Text, fontSize = 16.sp, modifier = Modifier.padding(top = 10.dp))
-            Dots()
+            Text(
+                stage.ifBlank { "Обновление плейлиста…" },
+                color = Color(0xFFF1F3F5).copy(alpha = 0.85f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, softWrap = false,
+                modifier = Modifier.padding(start = 14.dp, end = 10.dp)
+            )
+            Box(Modifier.width(38.dp).height(38.dp), contentAlignment = Alignment.Center) {
+                EpgRing(progress = pct / 100f, pulsing = pct == 0, done = false)
+                RefreshGlyph(C.Accent.copy(alpha = 0.9f), 16.dp)
+            }
         }
     }
 }
@@ -404,6 +444,72 @@ fun ProgramDetailDialog(prog: Program, channelName: String?, now: Long, scroll: 
     }
 }
 
+/** Иконка «нет связи»: Wi-Fi перечёркнут. */
+@Composable
+fun NoNetIcon(color: Color, sz: Dp) {
+    Canvas(Modifier.size(sz)) {
+        val w = this.size.minDimension
+        val sw = w * 0.1f
+        val cx = size.width / 2f
+        val base = size.height * 0.72f
+        for (rf in floatArrayOf(0.17f, 0.31f, 0.45f)) {
+            val r = rf * w
+            drawArc(
+                color, startAngle = -135f, sweepAngle = 90f, useCenter = false,
+                topLeft = Offset(cx - r, base - r), size = Size(r * 2f, r * 2f),
+                style = Stroke(sw, cap = StrokeCap.Round)
+            )
+        }
+        drawCircle(color, sw * 0.55f, Offset(cx, base - sw * 0.3f))
+        // перечёркивание
+        drawLine(color, Offset(w * 0.16f, size.height * 0.88f), Offset(w * 0.84f, size.height * 0.10f), sw, cap = StrokeCap.Round)
+    }
+}
+
+/** Единый стиль ошибок: тёмная панель, красная рамка, значок, красный текст; опционально кольцо-таймер до повтора. */
+@Composable
+fun ErrorPlaque(
+    text: String,
+    modifier: Modifier = Modifier,
+    alpha: Float = 1f,
+    netIcon: Boolean = false,
+    ringFrac: Float? = null,
+    ringText: String? = null,
+) {
+    Row(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(C.Panel.copy(alpha = 0.92f * alpha))
+            .border(1.dp, Color(0xFF7A2B2B), RoundedCornerShape(12.dp))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (netIcon) NoNetIcon(Color(0xFFFF6B6B), 22.dp) else WarnIcon(Color(0xFFFF6B6B), 20.dp)
+        Spacer(Modifier.width(10.dp))
+        Text(text, color = Color(0xFFFF8A8A), fontSize = 15.sp)
+        if (ringFrac != null) {
+            Spacer(Modifier.width(12.dp))
+            Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val w = size.minDimension
+                    val sw = w * 0.13f
+                    val r = (w - sw) / 2f
+                    val c = Offset(size.width / 2f, size.height / 2f)
+                    drawCircle(Color(0xFF22303F), r, c, style = Stroke(sw))
+                    drawArc(
+                        color = C.Accent, startAngle = -90f, sweepAngle = -360f * ringFrac.coerceIn(0f, 1f),
+                        useCenter = false, topLeft = Offset(c.x - r, c.y - r), size = Size(r * 2f, r * 2f),
+                        style = Stroke(sw, cap = StrokeCap.Round)
+                    )
+                }
+                if (ringText != null) {
+                    Text(ringText, color = C.Text, fontSize = 11.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun ErrorBanner(text: String, onDismiss: () -> Unit) {
     LaunchedEffect(text) {
@@ -411,14 +517,6 @@ fun ErrorBanner(text: String, onDismiss: () -> Unit) {
         onDismiss()
     }
     Box(Modifier.fillMaxSize().padding(top = 16.dp), contentAlignment = Alignment.TopCenter) {
-        Text(
-            text,
-            color = Color(0xFFFFB4B4),
-            fontSize = 15.sp,
-            modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF5A1E1E))
-                .padding(horizontal = 20.dp, vertical = 10.dp)
-        )
+        ErrorPlaque(text)
     }
 }

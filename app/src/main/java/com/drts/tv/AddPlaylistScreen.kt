@@ -1,18 +1,14 @@
 package com.drts.tv
 
-import android.net.Uri
 import android.view.KeyEvent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -64,9 +60,11 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
             onDispose { BackHub.remove(token) }
         }
     }
-    LaunchedEffect(mode) {
-        delay(180)
-        try { firstField.requestFocus() } catch (_: Exception) {}
+    val railFirst = remember { FocusRequester() }
+    // фокус — в левой колонке категорий, как в настройках
+    LaunchedEffect(Unit) {
+        delay(220)
+        try { railFirst.requestFocus() } catch (_: Exception) {}
     }
 
     // Сборка ссылки из частей: https://<префикс>.<домен>/iptv/<ключ>/index.m3u8
@@ -114,10 +112,12 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
         focusedPlaceholderColor = C.Text2, unfocusedPlaceholderColor = C.Text2,
     )
 
+    val glassA = 0.88f - model.glassBlur * 0.012f
+
     Box(
         Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(C.Bg, C.Bg2)))
+            .background(C.Scrim)
             .onPreviewKeyEvent { ev ->
                 if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BACK && onBack != null) {
                     onBack()
@@ -126,124 +126,173 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
             }
     ) {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 64.dp, vertical = 30.dp)
+            Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth(0.94f).fillMaxHeight(0.92f)
+                .clip(RoundedCornerShape(18.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(C.Panel2.copy(alpha = glassA), C.Panel.copy(alpha = glassA))
+                    )
+                )
+                .border(1.dp, C.Border.copy(alpha = 0.9f - model.glassBlur * 0.03f), RoundedCornerShape(18.dp))
+                .padding(horizontal = 24.dp, vertical = 16.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("drtsTV", color = C.Accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.width(16.dp))
-                Text("Добавить плейлист", color = C.Text, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+                Text("Добавить плейлист", color = C.Text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                (localError ?: model.syncError)?.let { err -> ErrorPlaque(err) }
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ModeChip("Файл", mode == "FILE") { mode = "FILE"; localError = null }
-                ModeChip("Ссылка", mode == "LINK") { mode = "LINK"; localError = null }
-                ModeChip("Xtream Codes", mode == "XTREAM") { mode = "XTREAM"; localError = null }
-            }
-            Spacer(Modifier.height(16.dp))
-
-            if (mode == "FILE") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    FocusButton(
-                        text = "Выбрать файл .m3u / .m3u8…",
-                        primary = true, focusRequester = firstField,
-                        enabled = !syncing,
-                        onClick = { picking = true }
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                // слева — категории, как в настройках
+                Column(Modifier.width(250.dp).fillMaxHeight()) {
+                    RailCat(
+                        title = "Файл",
+                        hint = "с флешки или из «Загрузок»",
+                        active = mode == "FILE",
+                        focusRequester = railFirst,
+                        onFocus = { mode = "FILE"; localError = null },
+                        onClick = { mode = "FILE"; localError = null },
                     )
-                    if (fileNote.isNotEmpty()) {
-                        Spacer(Modifier.width(16.dp))
-                        Text("Загружается: $fileNote", color = C.Text2, fontSize = 15.sp)
+                    Spacer(Modifier.height(8.dp))
+                    RailCat(
+                        title = "Ссылка",
+                        hint = "m3u / m3u8, буфер, мастер по частям",
+                        active = mode == "LINK",
+                        onFocus = { mode = "LINK"; localError = null },
+                        onClick = { mode = "LINK"; localError = null },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    RailCat(
+                        title = "Xtream Codes",
+                        hint = "сервер, логин, пароль",
+                        active = mode == "XTREAM",
+                        onFocus = { mode = "XTREAM"; localError = null },
+                        onClick = { mode = "XTREAM"; localError = null },
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (model.syncStage != null) {
+                        Text(model.syncStage ?: "", color = C.Text2, fontSize = 13.sp)
+                        Dots(dot = 8.dp)
+                    } else {
+                        Text(
+                            "► — к вводу · BACK — назад",
+                            color = C.Text2.copy(alpha = 0.7f), fontSize = 12.sp
+                        )
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                Text("Файл с флешки или из «Загрузок» — копируется в память приложения", color = C.Text2, fontSize = 13.sp)
+                Spacer(Modifier.width(22.dp))
+
+                // справа — форма выбранного способа
+                Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                    if (mode == "FILE") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FocusButton(
+                                text = "Выбрать файл .m3u / .m3u8…",
+                                primary = true, focusRequester = firstField,
+                                enabled = !syncing,
+                                onClick = { picking = true }
+                            )
+                            if (fileNote.isNotEmpty()) {
+                                Spacer(Modifier.width(16.dp))
+                                Text("Загружается: $fileNote", color = C.Text2, fontSize = 15.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text("Файл с флешки или из «Загрузок» — копируется в память приложения", color = C.Text2, fontSize = 13.sp)
+                    }
+
+                    if (mode == "LINK") {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = url,
+                                onValueChange = { url = it; localError = null },
+                                label = { Text("Ссылка на плейлист (m3u / m3u8)") },
+                                singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.focusRequester(firstField).weight(1f)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            FocusButton("Вставить из буфера", onClick = {
+                                val t = cb.getText()?.text?.trim().orEmpty()
+                                if (t.isNotEmpty()) { url = t; localError = null }
+                            })
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "Мастер по частям — если ссылку неудобно вводить целиком (префикс у iLook генерируется отдельно)",
+                            color = C.Text2, fontSize = 13.sp
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = pre, onValueChange = { pre = it; syncUrlFromParts() },
+                                label = { Text("Префикс") }, singleLine = true, colors = fieldColors,
+                                shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(0.9f)
+                            )
+                            OutlinedTextField(
+                                value = dom, onValueChange = { dom = it; syncUrlFromParts() },
+                                label = { Text("Домен") }, singleLine = true, colors = fieldColors,
+                                shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1.2f)
+                            )
+                            OutlinedTextField(
+                                value = key, onValueChange = { key = it; syncUrlFromParts() },
+                                label = { Text("Ключ") }, singleLine = true, colors = fieldColors,
+                                shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1.2f)
+                            )
+                        }
+                        val asm = assemble()
+                        if (asm.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                asm, color = Color(0xFFBFE3FF), fontSize = 13.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = epg,
+                            onValueChange = { epg = it },
+                            label = { Text("EPG-адрес XMLTV (необязательно — по умолчанию epg.one)") },
+                            singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    if (mode == "XTREAM") {
+                        OutlinedTextField(
+                            value = host,
+                            onValueChange = { host = it; localError = null },
+                            label = { Text("Сервер (http://host:port)") },
+                            singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.focusRequester(firstField).fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = user,
+                            onValueChange = { user = it },
+                            label = { Text("Логин") },
+                            singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = pass,
+                            onValueChange = { pass = it },
+                            label = { Text("Пароль") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            colors = fieldColors, shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             }
 
-            if (mode == "LINK") {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = url,
-                        onValueChange = { url = it; localError = null },
-                        label = { Text("Ссылка на плейлист (m3u / m3u8)") },
-                        singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.focusRequester(firstField).weight(1f)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    FocusButton("Вставить из буфера", onClick = {
-                        val t = cb.getText()?.text?.trim().orEmpty()
-                        if (t.isNotEmpty()) { url = t; localError = null }
-                    })
-                }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "Мастер по частям — если ссылку неудобно вводить целиком (префикс у iLook генерируется отдельно)",
-                    color = C.Text2, fontSize = 13.sp
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = pre, onValueChange = { pre = it; syncUrlFromParts() },
-                        label = { Text("Префикс") }, singleLine = true, colors = fieldColors,
-                        shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(0.9f)
-                    )
-                    OutlinedTextField(
-                        value = dom, onValueChange = { dom = it; syncUrlFromParts() },
-                        label = { Text("Домен") }, singleLine = true, colors = fieldColors,
-                        shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1.2f)
-                    )
-                    OutlinedTextField(
-                        value = key, onValueChange = { key = it; syncUrlFromParts() },
-                        label = { Text("Ключ") }, singleLine = true, colors = fieldColors,
-                        shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1.2f)
-                    )
-                }
-                val asm = assemble()
-                if (asm.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        asm, color = Color(0xFFBFE3FF), fontSize = 13.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = epg,
-                    onValueChange = { epg = it },
-                    label = { Text("EPG-адрес XMLTV (необязательно — по умолчанию epg.one)") },
-                    singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            if (mode == "XTREAM") {
-                OutlinedTextField(
-                    value = host,
-                    onValueChange = { host = it; localError = null },
-                    label = { Text("Сервер (http://host:port)") },
-                    singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.focusRequester(firstField).fillMaxWidth()
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = user,
-                    onValueChange = { user = it },
-                    label = { Text("Логин") },
-                    singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = pass,
-                    onValueChange = { pass = it },
-                    label = { Text("Пароль") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    colors = fieldColors, shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (mode != "FILE") {
                     FocusButton(
@@ -267,39 +316,52 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                 if (onBack != null) {
                     FocusButton(text = "Назад", enabled = !syncing, onClick = onBack)
                 }
-                Spacer(Modifier.width(16.dp))
-                (localError ?: model.syncError)?.let { err ->
-                    Text(err, color = Color(0xFFFF6B6B), fontSize = 14.sp)
-                }
-            }
-
-            if (model.syncStage != null) {
-                Spacer(Modifier.height(14.dp))
-                Text(model.syncStage ?: "", color = C.Text2, fontSize = 15.sp)
-                Dots(dot = 8.dp)
             }
         }
     }
 }
 
+/** Категория слева (как в настройках): фокус переключает способ добавления. */
 @Composable
-private fun ModeChip(text: String, active: Boolean, onClick: () -> Unit) {
+private fun RailCat(
+    title: String,
+    hint: String,
+    active: Boolean,
+    onFocus: () -> Unit,
+    onClick: () -> Unit,
+    focusRequester: FocusRequester? = null,
+) {
     var focused by remember { mutableStateOf(false) }
-    Box(
+    Column(
         Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (active) C.Accent else C.Panel)
-            .then(if (focused) Modifier.border(2.dp, C.Accent, RoundedCornerShape(10.dp)) else Modifier)
-            .onFocusChanged { focused = it.isFocused }
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (active) C.Panel2 else C.Panel.copy(alpha = 0.55f))
+            .then(
+                when {
+                    focused -> Modifier.border(2.dp, C.Accent, RoundedCornerShape(12.dp))
+                    active -> Modifier.border(1.dp, C.Accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    else -> Modifier
+                }
+            )
+            .onFocusChanged { st ->
+                focused = st.isFocused
+                if (st.isFocused) onFocus()
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 18.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
+            .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
-        Text(text, color = if (active) C.OnAccent else C.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Text(
+            title,
+            color = if (focused || active) C.Accent else C.Text,
+            fontSize = 17.sp, fontWeight = FontWeight.SemiBold
+        )
+        Text(hint, color = C.Text2, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 

@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -164,6 +163,10 @@ private fun HelpRowView(r: HelpRow, sel: Boolean) {
 }
 
 /** Схема пульта Mi TV: питание, микрофон, круглый D-pad, mi / BACK / HOME, громкость. */
+/** Схема пульта для «Настройки → Управление» — та же, что в справке. */
+@Composable
+fun RemoteScheme(hl: Set<String>) { MiTvRemote(hl) }
+
 @Composable
 private fun MiTvRemote(hl: Set<String>) {
     val body = Color(0xFF1B1D21)

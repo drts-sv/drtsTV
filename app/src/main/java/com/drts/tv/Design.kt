@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -36,23 +37,65 @@ val ACCENTS = listOf(
     AccentSkin("Фиолетовый", Color(0xFFA98BFF)),
 )
 
-/** Токены оформления: тёмный «кабельный» вид, акцент меняется в настройках. */
+/** Тема оформления: палитра под фирменный стиль ТВ-бренда/приставки. */
+data class ThemeSkin(
+    val key: String, val name: String, val desc: String,
+    val bg: Long, val bg2: Long, val panel: Long, val panel2: Long, val panelHi: Long,
+    val text: Long, val text2: Long, val onAccent: Long, val border: Long, val accent: Long,
+)
+
+/** Готовые темы: drtsTV (текущая), Samsung Tizen, LG webOS, Philips, Sony / Google TV. */
+val THEMES = listOf(
+    ThemeSkin(
+        "drts", "drtsTV", "тёмный кабельный вид, синий акцент",
+        0xFF0B0D10, 0xFF12161B, 0xFF15181C, 0xFF1E232A, 0xFF26303A,
+        0xFFF1F3F5, 0xFF9AA0A6, 0xFF06121F, 0x22FFFFFF, 0xFF3EA6FF,
+    ),
+    ThemeSkin(
+        "tizen", "Samsung Tizen", "чёрный фон, белый текст, голубой акцент",
+        0xFF000000, 0xFF0A0A0A, 0xFF141414, 0xFF1E1E1E, 0xFF2C2C2C,
+        0xFFFFFFFF, 0xFFA6A6A6, 0xFF000000, 0x26FFFFFF, 0xFF00B3FF,
+    ),
+    ThemeSkin(
+        "webos", "LG webOS", "магента LG, тёмно-фиолетовые панели",
+        0xFF0D0714, 0xFF150C1F, 0xFF1C1129, 0xFF2A1A3C, 0xFF3A2450,
+        0xFFF6F1FF, 0xFFB3A6C9, 0xFF1A0A10, 0x2EFFFFFF, 0xFFD5328A,
+    ),
+    ThemeSkin(
+        "philips", "Philips", "глубокий синий, циан, холодные панели",
+        0xFF06131F, 0xFF0B1D2E, 0xFF0F2437, 0xFF173247, 0xFF21455F,
+        0xFFF0F8FF, 0xFF9DB8CC, 0xFF03121E, 0x29FFFFFF, 0xFF19C2D8,
+    ),
+    ThemeSkin(
+        "sony", "Sony / Google TV", "нейтральный графит, белый акцент",
+        0xFF101010, 0xFF161616, 0xFF1C1C1C, 0xFF262626, 0xFF333333,
+        0xFFF5F5F5, 0xFFB0B0B0, 0xFF0F0F0F, 0x24FFFFFF, 0xFFA8C7FA,
+    ),
+)
+
+/** Токены оформления: палитра из THEMES, акцент меняется в настройках. */
 object C {
-    val Bg = Color(0xFF0B0D10)
-    val Bg2 = Color(0xFF12161B)
-    val Panel = Color(0xFF15181C)
-    val Panel2 = Color(0xFF1E232A)
-    val PanelHi = Color(0xFF26303A)
-    val Text = Color(0xFFF1F3F5)
-    val Text2 = Color(0xFF9AA0A6)
-    val OnAccent = Color(0xFF06121F)
-    val Border = Color(0x22FFFFFF)
+    var Bg by mutableStateOf(Color(0xFF0B0D10)); private set
+    var Bg2 by mutableStateOf(Color(0xFF12161B)); private set
+    var Panel by mutableStateOf(Color(0xFF15181C)); private set
+    var Panel2 by mutableStateOf(Color(0xFF1E232A)); private set
+    var PanelHi by mutableStateOf(Color(0xFF26303A)); private set
+    var Text by mutableStateOf(Color(0xFFF1F3F5)); private set
+    var Text2 by mutableStateOf(Color(0xFF9AA0A6)); private set
+    var OnAccent by mutableStateOf(Color(0xFF06121F)); private set
+    var Border by mutableStateOf(Color(0x22FFFFFF)); private set
     val Scrim = Color(0xCC000000)
 
     // Акцент — snapshot-состояние: чтение в composable/onDraw подписывается на смену цвета.
     private val accentState = mutableStateOf(Color(0xFF3EA6FF))
     val Accent: Color get() = accentState.value
     fun setAccent(c: Color) { accentState.value = c }
+
+    fun setTheme(t: ThemeSkin) {
+        Bg = Color(t.bg); Bg2 = Color(t.bg2); Panel = Color(t.panel); Panel2 = Color(t.panel2)
+        PanelHi = Color(t.panelHi); Text = Color(t.text); Text2 = Color(t.text2)
+        OnAccent = Color(t.onAccent); Border = Color(t.border)
+    }
 }
 
 // SimpleDateFormat дорогой в создании, а вызывается на каждый элемент списков/OSD — держим по экземпляру на поток.

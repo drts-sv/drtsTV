@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -144,6 +145,10 @@ internal class PlayerState(initial: PlayTarget) {
     var urlIdx by mutableIntStateOf(0)
     var errorNet by mutableStateOf(false)   // ошибка сетевого уровня — сменить UA при повторе
     var retryN by mutableIntStateOf(0)
+    // обратный отсчёт до автоповтора: длительность, момент повтора и тик для перерисовки
+    var retryDurMs by mutableLongStateOf(0L)
+    var retryUntil by mutableLongStateOf(0L)
+    var retryTick by mutableLongStateOf(0L)
     var buffering by mutableStateOf(true)
     var archPos by mutableLongStateOf(0L)
     var archWin by mutableLongStateOf(0L)
@@ -185,6 +190,7 @@ fun PlayerOverlay(
     osdHidden: Boolean = false,   // видео играет, но OSD плеера скрыт (поверх — настройки)
     onOpenGuide: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onOpenSearch: () -> Unit = {},
     onClose: () -> Unit = {},
 ) {
     val st = remember { PlayerState(initial) }
@@ -212,6 +218,7 @@ fun PlayerOverlay(
     var histProgs by remember { mutableStateOf<Map<Long, Program>>(emptyMap()) }
     var histJob by remember { mutableStateOf<Job?>(null) }
     var favItems by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    var favShare by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var favProgs by remember { mutableStateOf<Map<Long, Program>>(emptyMap()) }
     var favJob by remember { mutableStateOf<Job?>(null) }
     var backHintJob by remember { mutableStateOf<Job?>(null) }
@@ -226,6 +233,33 @@ fun PlayerOverlay(
     val detailScroll = rememberScrollState()
     val detailStep = with(LocalDensity.current) { 140.dp.toPx() }
     LaunchedEffect(detailProg) { if (detailProg != null) detailScroll.scrollTo(0) }
+    // время просмотра текущего канала: копим, пока плеер реально играет
+    var watchFrom by remember { mutableStateOf(0L) }
+    fun flushWatch() {
+        val from = watchFrom
+        watchFrom = 0L
+        if (from > 0L) {
+            val d = System.currentTimeMillis() - from
+            if (d >= 1000L && d < 6 * 3600_000L) model.addWatchMs(channel.name, d)
+        }
+    }
+    LaunchedEffect(channel.id, playingNow) {
+        if (playingNow) {
+            if (watchFrom == 0L) watchFrom = System.currentTimeMillis()
+            // время копится, пока идёт воспроизведение: сбрасываем в БД каждые 30 с
+            while (true) {
+                delay(30_000)
+                flushWatch()
+                watchFrom = System.currentTimeMillis()
+            }
+        } else flushWatch()
+    }
+    DisposableEffect(Unit) { onDispose { flushWatch() } }
+    // кольцо выхода показываем, только если долгий BACK реально закроет приложение
+    val canLongExit = active && !osdHidden && !helpOpen && !favOpen && !histOpen &&
+        detailProg == null && !listOpen && !seekOpen && !osd && archiveProg == null && !backHint
+    LaunchedEffect(canLongExit) { BackHub.canExit = canLongExit }
+    DisposableEffect(Unit) { onDispose { BackHub.canExit = false } }
     var holdJob by remember { mutableStateOf<Job?>(null) }
     var keyJob by remember { mutableStateOf<Job?>(null) }
     var listJob by remember { mutableStateOf<Job?>(null) }
@@ -243,7 +277,9 @@ fun PlayerOverlay(
         }
     }
 
-    val player = remember { model.ensurePlayer() }
+    val player = remember(model.playerGen) { model.ensurePlayer() }
+    // ключ цели из гида: отличаем смену цели от смены поколения плеера (новый буфер)
+    val initKey = remember { arrayOf(listOf<Long?>(initial.channel.id, initial.program?.start, if (initial.archive) 1L else 0L)) }
 
     /** Окно архива в m3u8: время первого и последнего сегмента (abs ms), …/<epoch>.ts */
     suspend fun fetchWindow(url: String): Pair<Long, Long>? = withContext(Dispatchers.IO) {
@@ -286,7 +322,6 @@ fun PlayerOverlay(
             archOpenAt = System.currentTimeMillis()
             archPosAt = targetOff
             archRefAt = archOpenAt
-            android.util.Log.d("drtsTV", "archiveWindow win=$archWin end=$archWinEnd target=$abs diff=${(w?.second ?: 0L) - abs} tries=$tries url=${u.take(160)}")
             archPos = targetOff
             archPaused = false
             urls = cands
@@ -300,6 +335,7 @@ fun PlayerOverlay(
     }
 
     fun load(ch: Channel, prog: Program?, note: Boolean = true) {
+        flushWatch()
         archJob?.cancel()
         seekJob?.cancel()
         if (ch.id != channel.id) { retryN = 0; errorNet = false }
@@ -313,6 +349,9 @@ fun PlayerOverlay(
         archPaused = false
         archDur = prog?.let { (it.end - it.start).coerceAtLeast(1L) } ?: 0L
         if (note) model.noteChannel(ch)
+        // адаптивный буфер: для этого канала нужен другой буфер — плеер пересоздаётся
+        // и перечитывает канал сам (LaunchedEffect(player) ниже)
+        if (model.prepareBufFor(ch.name)) { buffering = true; error = null; return }
         val pl = model.active
         val archUrls = if (prog != null && pl != null) Archive.urls(pl, ch, prog) else emptyList()
         val cands = if (archUrls.isNotEmpty()) archUrls else candidates(model, ch, prog)
@@ -325,7 +364,6 @@ fun PlayerOverlay(
             error = "Нет ссылки на поток"
             return
         }
-        android.util.Log.d("drtsTV", "load ${ch.name} prog=${prog?.title} arch=${archUrls.isNotEmpty()} url=${cands[0].take(140)}")
         if (archUrls.isNotEmpty() && prog != null) {
             openArchiveWindow(prog, archUrls, 0L)
         } else {
@@ -386,7 +424,6 @@ fun PlayerOverlay(
             try {
                 val chs = model.groupChannels(gid)
                 val progs = model.currentPrograms(chs.map { it.id }, System.currentTimeMillis())
-                android.util.Log.d("drtsTV", "chlist gid=$gid chs=${chs.size} progs=${progs.size}")
                 listChannels = chs
                 listProgs = progs
                 val i = chs.indexOfFirst { it.id == channel.id }
@@ -419,6 +456,7 @@ fun PlayerOverlay(
             favItems = items
             favSel = items.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
             favProgs = emptyMap()
+            favShare = model.favoritesShare()
             favOpen = true
             scope.launch {
                 val m = model.currentPrograms(items.map { it.id }, System.currentTimeMillis())
@@ -440,6 +478,7 @@ fun PlayerOverlay(
             "historyUp" -> historyBrowse(-1)
             "historyDown" -> historyBrowse(1)
             "info" -> { osd = true; osdTick += 1 }
+            "search" -> onOpenSearch()
         }
     }
 
@@ -463,7 +502,6 @@ fun PlayerOverlay(
             seekOpen = true; osd = true; osdTick += 1
             archPos = targetLive; archPosAt = targetLive; archRefAt = nowMs
             val cands = archiveCands(cp, tgt)
-            android.util.Log.d("drtsTV", "timeshift enter targetLive=$targetLive cands=${cands.size}")
             if (cands.isNotEmpty()) openArchiveWindow(cp, cands, targetLive)
             return
         }
@@ -490,7 +528,6 @@ fun PlayerOverlay(
         // каждый сдвиг — новое окно архива с нужного времени (плейлист провайдера «живой»,
         // его MEDIA-SEQUENCE не растёт, поэтому seekTo внутри окна не надёжен)
         val cands = archiveCands(p, absTarget)
-        android.util.Log.d("drtsTV", "seekBy d=$deltaMs cur=$cur target=$target reload=${cands.isNotEmpty()}")
         if (cands.isNotEmpty()) openArchiveWindow(p, cands, target)
         else {
             archPosAt = cur; archRefAt = nowMs; archPos = cur
@@ -556,6 +593,13 @@ fun PlayerOverlay(
                     android.util.Log.w("drtsTV", "player error ${e.errorCodeName}: ${e.message}")
                     errorNet = isNetError(e)
                     error = friendlyStreamError(e)
+                    // статистика сбоев по каналу (экран статистики)
+                    runCatching {
+                        scope.launch(Dispatchers.IO) { model.db.addFail(channel.name, e.errorCodeName) }
+                    }
+                    // адаптивный буфер: отстал от эфира — уменьшаем, сетевые сбои — увеличиваем;
+                    // при смене плеер пересоздаётся и перечитывает канал (LaunchedEffect(player))
+                    model.adaptBufOnError(channel.name, e.errorCodeName)
                 }
             }
         }
@@ -566,10 +610,18 @@ fun PlayerOverlay(
         }
     }
 
-    LaunchedEffect(initial.channel.id, initial.program?.start, initial.archive) {
-        // выбор в гиде: тот же канал, но другая передача/архив — тоже перезагружаем
-        if (initial.archive && initial.program != null) load(initial.channel, initial.program)
-        else load(initial.channel, null)
+    LaunchedEffect(player, initial.channel.id, initial.program?.start, initial.archive) {
+        // выбор в гиде: тот же канал, но другая передача/архив — тоже перезагружаем;
+        // смена только поколения плеера (новый буфер) — перечитываем ТЕКУЩИЙ канал,
+        // не возвращаясь на исходный (после переключения ↑↓ / списком)
+        val k = listOf<Long?>(initial.channel.id, initial.program?.start, if (initial.archive) 1L else 0L)
+        if (k != initKey[0]) {
+            initKey[0] = k
+            if (initial.archive && initial.program != null) load(initial.channel, initial.program)
+            else load(initial.channel, null)
+        } else {
+            load(channel, archiveProg)
+        }
     }
     // Фокус возвращается к плееру, когда закрываются окна поверх него.
     LaunchedEffect(active, osdHidden) { if (active && !osdHidden) focus.requestFocus() }
@@ -578,15 +630,25 @@ fun PlayerOverlay(
     // меняем User-Agent потока: провайдер выбирает edge-хост по UA, и один UA может попасть
     // на недоступный узел. Счётчик сбрасывается при успешном старте воспроизведения.
     LaunchedEffect(error, channel.id, archiveProg?.start, retryN) {
-        if (error == null) return@LaunchedEffect
+        if (error == null) { retryDurMs = 0L; retryUntil = 0L; return@LaunchedEffect }
         val d = when (retryN) { 0 -> 2_000L; 1 -> 3_000L; 2 -> 5_000L; else -> 8_000L }
+        retryDurMs = d
+        retryUntil = android.os.SystemClock.uptimeMillis() + d
+        retryTick = android.os.SystemClock.uptimeMillis()
         delay(d)
         val ua = if (errorNet) model.cycleStreamUa() else null
-        android.util.Log.d("drtsTV", "auto-retry ${channel.name} n=$retryN ua=$ua")
         val osdWas = osd
         retryN += 1
         load(channel, archiveProg, note = false)
         osd = osdWas
+    }
+
+    // обратный отсчёт до повтора перерисовывается ~15 раз в секунду
+    LaunchedEffect(error) {
+        while (error != null) {
+            retryTick = android.os.SystemClock.uptimeMillis()
+            delay(70)
+        }
     }
 
     // Короткий BACK: закрываем окна поверх плеера (описание → список → OSD), сам плеер остаётся.
@@ -732,30 +794,38 @@ fun PlayerOverlay(
                     return@onPreviewKeyEvent true
                 }
                 // ошибка потока: OK — повторить попытку
-                if (error != null && isOk && !listOpen && !histOpen) {
+                if (error != null && isOk && !listOpen && !histOpen && !favOpen) {
                     if (ev.type == KeyEventType.KeyDown) load(channel, archiveProg)
                     return@onPreviewKeyEvent true
                 }
                 // длинное OK — описание передачи (карточка появляется во время удержания),
                 // короткое — показать/скрыть OSD
-                if (isOk && !listOpen) {
+                if (isOk && !listOpen && !favOpen && !histOpen) {
                     val rc = ev.nativeKeyEvent.repeatCount
                     if (ev.type == KeyEventType.KeyDown) {
                         if (rc == 0) {
-                            // не полагаемся на автоповторы пульта: таймер от первого нажатия
+                            // не полагаемся на автоповторы пульта: таймер от первого нажатия;
+                            // длинное OK (описание) — только в чистом плеере, без плашки OSD
                             centerLongFired = false
                             holdJob?.cancel()
+                            if (!osd) {
+                            HoldRing.show("info", 1800)
                             holdJob = scope.launch {
-                                delay(450)
+                                delay(900)
                                 if (!centerLongFired) {
                                     centerLongFired = true
-                                    curProg?.let { detailProg = it; detailFresh = true }
+                                    HoldRing.hide()
+                                    val p0 = curProg
+                                    if (p0 != null) { detailProg = p0; detailFresh = true }
+                                    else osd = true   // описания нет — простая плашка канала
                                 }
+                            }
                             }
                         }
                         return@onPreviewKeyEvent true
                     } else {
                         holdJob?.cancel(); holdJob = null
+                        HoldRing.hide()
                         val held = centerLongFired
                         centerLongFired = false
                         if (!held) {
@@ -782,30 +852,11 @@ fun PlayerOverlay(
                 }
                 // ---------- быстрый список: каналы / группы ----------
                 if (listOpen) {
-                    // OK: короткое — выбрать канал (или группу), длинное — описание передачи
+                    // OK: только короткое — выбрать канал (или группу); длинных нажатий в списке нет
                     if (isOk) {
-                        val rc = ev.nativeKeyEvent.repeatCount
-                        if (ev.type == KeyEventType.KeyDown) {
-                            if (rc == 0) {
-                                centerLongFired = false
-                                holdJob?.cancel()
-                                holdJob = scope.launch {
-                                    delay(450)
-                                    if (!centerLongFired) {
-                                        centerLongFired = true
-                                        val ch = listChannels.getOrNull(listSel)
-                                        (ch?.let { listProgs[it.id] } ?: curProg)?.let {
-                                            detailProg = it; detailFresh = true
-                                        }
-                                    }
-                                }
-                            }
-                            return@onPreviewKeyEvent true
-                        } else {
-                            holdJob?.cancel(); holdJob = null
-                            val held = centerLongFired
-                            centerLongFired = false
-                            if (!held && !listLoading) {
+                        if (ev.type == KeyEventType.KeyDown) return@onPreviewKeyEvent true
+                        else {
+                            if (!listLoading) {
                                 if (listGroupOpen) {
                                     val gid = groupEntries.getOrNull(groupSel)?.first
                                     listGroupOpen = false
@@ -907,23 +958,27 @@ fun PlayerOverlay(
                     val lAct = model.bindFor(kname, true)
                     if (sAct != null || lAct != null) {
                         if (ev.type == KeyEventType.KeyDown) {
-                            if (ev.nativeKeyEvent.repeatCount == 0) {
-                                keyLongFired = false
-                                if (lAct != null) {
-                                    keyJob?.cancel()
+                            val rc = ev.nativeKeyEvent.repeatCount
+                            if (rc == 0) { keyLongFired = false; keyJob?.cancel(); keyJob = null }
+                            // автоповтор не должен перезапускать таймер; но если первое событие
+                            // пришло с repeatCount>0 (пульт), всё равно стартуем кольцо и таймер
+                            if (lAct != null && !osd) {
+                                if (keyJob == null && !keyLongFired) {
+                                    HoldRing.show(lAct, 1920)
                                     keyJob = scope.launch {
-                                        delay(480)
+                                        delay(1920)
                                         if (!keyLongFired) {
                                             keyLongFired = true
-                                            android.util.Log.d("drtsTV", "key long $kname -> $lAct")
+                                            HoldRing.hide()
+                                            keyJob = null
                                             runAction(lAct)
                                         }
                                     }
                                 }
-                                if (sAct != null && lAct == null) runAction(sAct)
-                            }
+                            } else if (sAct != null && rc == 0) runAction(sAct)
                         } else {
                             keyJob?.cancel(); keyJob = null
+                            HoldRing.hide()
                             val fired = keyLongFired
                             keyLongFired = false
                             if (!fired && sAct != null && lAct != null) runAction(sAct)
@@ -964,15 +1019,19 @@ fun PlayerOverlay(
             }
     ) {
         val frameMode = model.frameMode
+        // 3/4 — принудительное 4:3: сама вьюха сужается до 4:3 по центру экрана
+        val frameModifier = if (frameMode >= 3) Modifier.fillMaxHeight().aspectRatio(4f / 3f) else Modifier.fillMaxSize()
+        val frameResize = when (frameMode) {
+            1, 4 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         AndroidView(
             factory = { c ->
                 PlayerView(c).apply {
                     useController = false
-                    resizeMode = when (frameMode) {
-                        1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                        2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    }
+                    resizeMode = frameResize
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
                     // не перехватываем фокус и клавиши: пульт должен доходить до Compose-обработчика
                     isFocusable = false
@@ -985,15 +1044,12 @@ fun PlayerOverlay(
             },
             update = { view ->
                 view.player = player
-                view.resizeMode = when (frameMode) {
-                    1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                    2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                }
+                if (view.resizeMode != frameResize) view.resizeMode = frameResize
             },
             onRelease = { view -> view.player = null },
-            modifier = Modifier.fillMaxSize()
+            modifier = frameModifier
         )
+        }
 
         // любое меню/окно/уход в гид — все плашки информации скрыты
         val menusOpen = !active || osdHidden || listOpen || helpOpen || histOpen || favOpen || detailProg != null || backHint
@@ -1091,8 +1147,8 @@ fun PlayerOverlay(
             ) {
                 // крупный заголовок режима с иконкой: часы — недавнее, звезда — избранное
                 Column(
-                    Modifier.align(Alignment.TopCenter).padding(top = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    Modifier.align(Alignment.TopCenter).width(460.dp).padding(top = 14.dp),
+                    horizontalAlignment = Alignment.Start
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (favOpen) StarIcon(C.Accent, 30.dp) else ClockIcon(C.Accent, 30.dp)
@@ -1152,9 +1208,25 @@ fun PlayerOverlay(
                                         )
                                     }
                                 }
-                                if (ch.favorite) {
+                                if (ch.favorite && !favOpen) {
                                     Spacer(Modifier.width(8.dp))
                                     Text("★", color = if (sel) C.OnAccent else C.Accent, fontSize = 15.sp)
+                                }
+                                if (favOpen) {
+                                    val pct = favShare[ch.name] ?: 0
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(
+                                        Modifier.size(40.dp).clip(RoundedCornerShape(50))
+                                            .background(if (sel) C.OnAccent.copy(alpha = 0.18f) else C.Accent.copy(alpha = 0.14f))
+                                            .border(1.5.dp, if (sel) C.OnAccent.copy(alpha = 0.55f) else C.Accent.copy(alpha = 0.6f), RoundedCornerShape(50)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            "$pct%",
+                                            color = if (sel) C.OnAccent else C.Accent,
+                                            fontSize = 12.sp, fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1196,8 +1268,11 @@ fun PlayerOverlay(
             now = now,
             error = error,
             show = osd && !menusOpen && !seekOpen,
-            showErrorBanner = !osd && !menusOpen && error != null,
+            showErrorBanner = !menusOpen && error != null,
             osdA = model.osdAlpha,
+            retryLeftMs = if (error != null && retryUntil > 0L) (retryUntil - retryTick).coerceAtLeast(0L) else 0L,
+            retryDurMs = retryDurMs,
+            retryNet = errorNet,
         )
 
         // ---------- плашка перемотки (▲ в плашке инфо; держится до BACK) ----------
@@ -1284,6 +1359,9 @@ private fun PlayerOsdPanel(
     show: Boolean,
     showErrorBanner: Boolean,
     osdA: Float = 1f,
+    retryLeftMs: Long = 0L,
+    retryDurMs: Long = 0L,
+    retryNet: Boolean = false,
 ) {
     AnimatedVisibility(visible = show, enter = fadeIn(tween(240)), exit = fadeOut(tween(170))) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
@@ -1367,15 +1445,15 @@ private fun PlayerOsdPanel(
                                 )
                             }
                         }
-                    } else {
+                    } else if (error != null) {
+                        // программы нет и ошибки нет — строку не выводим вовсе
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (error != null) {
-                                WarnIcon(Color(0xFFFF6B6B), 20.dp)
-                                Spacer(Modifier.width(10.dp))
-                            }
+                            if (retryNet) NoNetIcon(Color(0xFFFF6B6B), 22.dp) else WarnIcon(Color(0xFFFF6B6B), 20.dp)
+                            Spacer(Modifier.width(10.dp))
                             Text(
-                                if (error != null) error!! + "  ·  OK — повторить · автоповтор 2–8 с" else "Загрузка потока…",
-                                color = if (error != null) Color(0xFFFF8A8A) else C.Text2,
+                                error!! + "  ·  OK — повторить" +
+                                    (if (retryDurMs > 0L) " · повтор через ${((retryLeftMs + 999) / 1000)} с" else ""),
+                                color = Color(0xFFFF8A8A),
                                 fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -1389,22 +1467,15 @@ private fun PlayerOsdPanel(
         }
     }
     if (!show && showErrorBanner) {
+        val secs = ((retryLeftMs + 999) / 1000).toInt().coerceAtLeast(0)
         Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.TopCenter) {
-            Row(
-                Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(C.Panel.copy(alpha = 0.92f * osdA))
-                    .border(1.dp, Color(0xFF7A2B2B), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                WarnIcon(Color(0xFFFF6B6B), 20.dp)
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    error!! + "  ·  OK — повторить  ·  автоповтор 2–8 с",
-                    color = Color(0xFFFF8A8A), fontSize = 15.sp
-                )
-            }
+            ErrorPlaque(
+                text = error!! + "  ·  OK — повторить",
+                alpha = osdA,
+                netIcon = retryNet,
+                ringFrac = if (retryDurMs > 0L) (retryLeftMs.toFloat() / retryDurMs.toFloat()).coerceIn(0f, 1f) else null,
+                ringText = if (retryDurMs > 0L) secs.toString() else null
+            )
         }
     }
 
@@ -1579,7 +1650,7 @@ private fun BackGlyph(color: Color, size: androidx.compose.ui.unit.Dp) {
 
 /** Треугольник с «!» — значок ошибки на плашке. */
 @Composable
-private fun WarnIcon(color: Color, size: androidx.compose.ui.unit.Dp) {
+fun WarnIcon(color: Color, size: androidx.compose.ui.unit.Dp) {
     androidx.compose.foundation.Canvas(Modifier.size(size)) {
         val w = this.size.minDimension
         val sw = w * 0.10f

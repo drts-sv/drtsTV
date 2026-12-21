@@ -60,15 +60,23 @@ import kotlin.math.sin
 private fun fmtUpd(ms: Long): String =
     if (ms > 0) SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(ms)) else "не загружался"
 
+/** Запоминание позиции фокуса в настройках: возврат из окна «Добавить плейлист» — на его пункт. */
+object SettingsMemo {
+    var section by mutableIntStateOf(0)
+    var row by mutableIntStateOf(0)
+    var inRail by mutableStateOf(true)
+}
+
 /** Настройки: разделы слева (Плейлист и EPG / Оформление / Помощь), карточки справа. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
+fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onStats: () -> Unit = {}) {
     val focus = remember { FocusRequester() }
-    var section by remember { mutableIntStateOf(0) }
-    var row by remember { mutableIntStateOf(0) }
+    var section by remember { mutableIntStateOf(SettingsMemo.section) }
+    var row by remember { mutableIntStateOf(SettingsMemo.row) }
     var sub by remember { mutableIntStateOf(0) }
-    var inRail by remember { mutableStateOf(false) }
+    var inRail by remember { mutableStateOf(SettingsMemo.inRail) }   // фокус в левой колонке категорий
+    var param by remember { mutableStateOf(false) }   // параметр выбран (активен) — его меняют ◄►
     var win by remember { mutableStateOf<String?>(null) }   // "playlists" | "epg" | "epg_custom" | "check" | "clock"
     var winSel by remember { mutableIntStateOf(0) }          // выбранный пункт в окне
     var confirmDel by remember { mutableStateOf<Long?>(null) }
@@ -80,22 +88,27 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
     var rootFocus by remember { mutableStateOf(false) }
     // до какого времени (uptimeMillis) глотать OK: KeyUp той же кнопки приходит уже внутрь нового окна
     var okLock by remember { mutableStateOf(0L) }
-    val vis = remember { List(8) { BringIntoViewRequester() } }
+    val vis = remember { List(10) { BringIntoViewRequester() } }
 
     val sections = listOf(
         "Плейлист и EPG" to "источники, обновление",
-        "Оформление" to "часы, прозрачность, кадр, акцент",
+        "Оформление" to "часы, прозрачность, акцент",
+        "Плеер" to "перемотка, буфер, кадр",
         "Управление" to "кнопки пульта",
         "О программе" to "версия, автор, лицензии",
         "Помощь" to "подсказка по кнопкам",
     )
     val rows: List<String> = when (section) {
-        0 -> listOf("pl", "add", "epg", "period", "autostart", "editor", "check", "backup")
-        1 -> listOf("clock", "osd", "frame", "accent")
-        2 -> BIND_ACTIONS.map { "bind_" + it.key } + "seek"
-        3 -> listOf("ab_ver", "ab_build", "ab_upd", "ab_author", "ab_gh", "ab_lic", "ab_self")
+        0 -> listOf("pl", "add", "epg", "period", "autostart", "editor", "check", "backup", "restore", "stats")
+        1 -> listOf("theme", "clock", "osd", "glass", "accent")
+        2 -> listOf("seek", "buf", "adapt", "frame")
+        3 -> BIND_ACTIONS.map { "bind_" + it.key }
+        4 -> listOf("ab_ver", "ab_author", "ab_gh", "ab_lic")
         else -> listOf("help")
     }
+    // строки-параметры: OK делает параметр активным, ◄► меняют значение, OK сохраняет
+    fun isParamRow(r: String): Boolean =
+        r.startsWith("bind_") || r in listOf("seek", "buf", "adapt", "period", "autostart", "osd", "glass", "frame", "accent", "theme", "pl", "epg")
 
     // ---------- проверка каналов: состояние живёт здесь, окно только рисует ----------
     val chScope = rememberCoroutineScope()
@@ -107,6 +120,9 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
     var chBad by remember { mutableStateOf<List<ChannelCheck.Bad>>(emptyList()) }
     var chJob by remember { mutableStateOf<Job?>(null) }
     var backupMsg by remember { mutableStateOf("") }
+    var restoreMsg by remember { mutableStateOf("") }
+    var bufRecText by remember { mutableStateOf("") }
+    var restoring by remember { mutableStateOf(false) }
     var updMsg by remember { mutableStateOf("") }
 
     fun checkToggle() {
@@ -125,10 +141,58 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
     }
     DisposableEffect(Unit) { onDispose { chJob?.cancel() } }
 
+    // рекомендация буфера по статистике последнего канала (сбои за 14 дней)
+    LaunchedEffect(Unit) {
+        runCatching {
+            val lc = model.lastChannelName
+            if (lc.isNotEmpty()) {
+                val d = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val row = model.db.statsRows().firstOrNull { it.name == lc }
+                    val f14 = model.db.failDays(14)[lc]?.sum() ?: 0
+                    row?.cnt to f14
+                }
+                val rec = bufRecommendation(d.first ?: 0, d.second)
+                if (rec > 0) bufRecText = " · для «$lc» рекомендуется $rec с (сбоев за 14 дней: ${d.second})"
+            }
+        }
+    }
+
+    if (restoring) {
+        FilePickerScreen(
+            onPick = { f ->
+                restoring = false
+                restoreMsg = "восстанавливаю…"
+                chScope.launch {
+                    val r = model.importBackup(f.absolutePath)
+                    restoreMsg = r.getOrElse { "ошибка: ${it.message ?: "не удалось прочитать файл"}" }
+                    if (r.isSuccess) { delay(1500); model.restartApp() }
+                }
+            },
+            onCancel = { restoring = false },
+            exts = listOf(".json"),
+        )
+        return
+    }
+
     fun periodCycle(dir: Int) {
         val opts = listOf(1, 3, 6, 12, 24, 0)
         val i = opts.indexOf(model.epgPeriodHours).let { if (it < 0) 0 else it }
         model.setEpgPeriod(opts[((i + dir) % opts.size + opts.size) % opts.size])
+    }
+    fun cycleRow(r: String, dir: Int) {
+        when {
+            r.startsWith("bind_") -> model.cycleBind(r.removePrefix("bind_"), dir)
+            r == "buf" -> model.cycleBuf(dir)
+            r == "adapt" -> model.toggleAdaptiveBuf()
+            r == "period" -> periodCycle(dir)
+            r == "autostart" -> model.toggleAutoStart()
+            r == "osd" -> model.cycleOsd(dir)
+            r == "glass" -> model.cycleGlass(dir)
+            r == "theme" -> model.cycleTheme(dir)
+            r == "frame" -> model.cycleFrame(dir)
+            r == "accent" -> model.cycleAccent(dir)
+            r == "seek" -> model.cycleSeek(dir)
+        }
     }
 
     // ---------- окна: пункт выбираем по индексу, без Compose-фокуса и clickable ----------
@@ -142,7 +206,6 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
         }
         okLock = SystemClock.uptimeMillis() + 350
         win = name
-        android.util.Log.d("drtsTV", "win=$name sel=$winSel")
     }
 
     fun winCount(): Int = when (win) {
@@ -196,15 +259,21 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                 row = 0
             }
             "check" -> if (sel == 0) checkToggle() else win = null
+            "lic" -> win = null
         }
     }
 
     fun ok() {
         when (rows.getOrNull(row) ?: return) {
             "pl" -> if (sub == 1) model.active?.let { model.sync(it) } else openWin("playlists")
-            "add" -> { okLock = SystemClock.uptimeMillis() + 350; confirmDel = null; win = null; onAdd() }
+            "add" -> {
+                okLock = SystemClock.uptimeMillis() + 350; confirmDel = null; win = null
+                // возврат из добавления плейлиста — снова на этот пункт, а не в колонку категорий
+                SettingsMemo.section = 0; SettingsMemo.row = 1; SettingsMemo.inRail = false
+                onAdd()
+            }
             "epg" -> if (sub == 1) model.refreshEpg() else openWin("epg")
-            "period", "autostart" -> {}   // значения меняются только стрелками
+            "period", "autostart", "adapt" -> {}   // значения меняются только стрелками
             "check" -> openWin("check")
             "editor" -> editorOpen = true
             "backup" -> {
@@ -214,7 +283,9 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                     backupMsg = if (pth != null) "сохранено: $pth" else "не удалось сохранить"
                 }
             }
-            "ab_upd" -> {
+            "restore" -> { restoreMsg = ""; restoring = true }
+            "stats" -> onStats()
+            "ab_ver" -> {
                 if (updMsg.startsWith("проверяю")) {} else {
                     updMsg = "проверяю…"
                     chScope.launch {
@@ -232,6 +303,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
             }
             "clock" -> openWin("clock")
             "osd", "frame", "accent" -> {}
+            "ab_lic" -> openWin("lic")
             "help" -> showHelp = true
         }
     }
@@ -264,8 +336,11 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
     }
     // смена раздела: строку сбрасываем, но из списка разделов (inRail) не выходим —
     // иначе при переходе в «Оформление» фокус сразу проваливается в карточку часов
-    LaunchedEffect(section) { row = 0; sub = 0 }
-    LaunchedEffect(win) { if (win == null) { try { focus.requestFocus() } catch (_: Exception) {} } }
+    LaunchedEffect(section) { if (section != SettingsMemo.section || inRail) { row = 0; sub = 0; param = false } }
+    DisposableEffect(Unit) {
+        onDispose { SettingsMemo.section = section; SettingsMemo.row = row; SettingsMemo.inRail = inRail }
+    }
+    LaunchedEffect(win) { if (win == null) { param = false; try { focus.requestFocus() } catch (_: Exception) {} } }
     // окно проверки закрыли — прогон останавливаем
     LaunchedEffect(win) {
         if (win != "check" && chJob != null) { chJob?.cancel(); chJob = null; chRunning = false }
@@ -295,7 +370,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(C.Bg.copy(alpha = 0.80f), C.Bg2.copy(alpha = 0.84f))))
+            .background(C.Scrim)
             .onFocusChanged { rootFocus = it.isFocused }
             .focusRequester(focus)
             .focusable()
@@ -337,54 +412,47 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                         KeyEvent.KEYCODE_DPAD_UP -> {
                             if (inRail) {
                                 section = (section - 1 + sections.size) % sections.size
+                            } else if (param) {
+                                param = false; sub = 0
+                                if (row > 0) row -= 1
                             } else if (row == 0) inRail = true else { row -= 1; sub = 0 }
                             confirmDel = null
                             true
                         }
                         KeyEvent.KEYCODE_DPAD_DOWN -> {
                             if (inRail) section = (section + 1) % sections.size
-                            else if (row < rows.lastIndex) { row += 1; sub = 0 }
+                            else if (row < rows.lastIndex) { row += 1; sub = 0; param = false }
                             true
                         }
                         KeyEvent.KEYCODE_DPAD_LEFT -> {
-                            if (sub == 1) sub = 0
-                            else if (!inRail) {
+                            if (!inRail) {
                                 val r0 = rows.getOrNull(row).orEmpty()
-                                if (r0.startsWith("bind_")) {
-                                    model.cycleBind(r0.removePrefix("bind_"), -1)
-                                } else when (r0) {
-                                    "period" -> periodCycle(-1)
-                                    "autostart" -> model.toggleAutoStart()
-                                    "osd" -> model.cycleOsd(-1)
-                                    "frame" -> model.cycleFrame(-1)
-                                    "accent" -> model.cycleAccent(-1)
-                                    "seek" -> model.cycleSeek(-1)
-                                    else -> inRail = true
-                                }
+                                if (param) {
+                                    if (r0 == "pl" || r0 == "epg") sub = 0 else cycleRow(r0, -1)
+                                } else inRail = true
                             }
                             true
                         }
                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                            if (inRail) { /* из списка разделов выходим только по OK */ }
+                            if (inRail) { inRail = false; param = false }
                             else {
                                 val r1 = rows.getOrNull(row).orEmpty()
-                                if (r1.startsWith("bind_")) {
-                                    model.cycleBind(r1.removePrefix("bind_"), 1)
-                                } else when (r1) {
-                                    "pl", "epg" -> sub = 1
-                                    "period" -> periodCycle(1)
-                                    "autostart" -> model.toggleAutoStart()
-                                    "osd" -> model.cycleOsd(1)
-                                    "frame" -> model.cycleFrame(1)
-                                    "accent" -> model.cycleAccent(1)
-                                    "seek" -> model.cycleSeek(1)
-                                    else -> {}
-                                }
+                                if (param) {
+                                    if (r1 == "pl" || r1 == "epg") sub = 1 else cycleRow(r1, 1)
+                                } else if (isParamRow(r1)) param = true
                             }
                             true
                         }
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
-                            if (inRail) inRail = false else ok()
+                            if (inRail) { inRail = false; param = false }
+                            else {
+                                val r = rows.getOrNull(row).orEmpty()
+                                if (isParamRow(r)) {
+                                    if (!param) param = true
+                                    else if (r == "pl" || r == "epg") { ok(); param = false }
+                                    else param = false   // OK сохраняет изменённый параметр
+                                } else ok()
+                            }
                             true
                         }
                         else -> false
@@ -392,7 +460,22 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                 }
             }
     ) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 56.dp, vertical = 20.dp)) {
+        Column(
+            Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth(0.94f).fillMaxHeight(0.92f)
+                .clip(RoundedCornerShape(18.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            C.Panel2.copy(alpha = 0.88f - model.glassBlur * 0.012f),
+                            C.Panel.copy(alpha = 0.88f - model.glassBlur * 0.012f)
+                        )
+                    )
+                )
+                .border(1.dp, C.Border.copy(alpha = 0.9f - model.glassBlur * 0.03f), RoundedCornerShape(18.dp))
+                .padding(horizontal = 24.dp, vertical = 16.dp)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("drtsTV", color = C.Accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.width(14.dp))
@@ -447,9 +530,14 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                     hint = model.active?.let { "$chCount каналов · $grpCount групп · обновлён ${fmtUpd(plLast)}" }
                                         ?: "выберите или добавьте плейлист",
                                     focused = !inRail && row == 0 && sub == 0,
+                                    active = !inRail && row == 0 && param && sub == 0,
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                IconButtonCard(focused = !inRail && row == 0 && sub == 1, title = "Обновить плейлист")
+                                IconButtonCard(
+                                    focused = !inRail && row == 0 && sub == 1,
+                                    active = !inRail && row == 0 && param && sub == 1,
+                                    title = "Обновить плейлист"
+                                )
                             }
                             Spacer(Modifier.height(8.dp))
                             SettingCard(
@@ -474,10 +562,15 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                         (if (u.isNotEmpty()) u else "в плейлисте нет url-tvg") + " · "
                                     } else if (epgDesc.isNotEmpty()) "$epgDesc · " else "") + "обновлён ${fmtUpd(model.epgUpdatedAt)}",
                                     focused = !inRail && row == 2 && sub == 0,
+                                    active = !inRail && row == 2 && param && sub == 0,
                                     trailing = "изменить ›",
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                IconButtonCard(focused = !inRail && row == 2 && sub == 1, title = "Обновить телепрограмму")
+                                IconButtonCard(
+                                    focused = !inRail && row == 2 && sub == 1,
+                                    active = !inRail && row == 2 && param && sub == 1,
+                                    title = "Обновить телепрограмму"
+                                )
                             }
                             Spacer(Modifier.height(8.dp))
                             SettingCard(
@@ -485,6 +578,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                 title = "Обновлять автоматически",
                                 hint = "последнее обновление ${fmtUpd(model.epgUpdatedAt)}",
                                 focused = !inRail && row == 3,
+                                active = !inRail && row == 3 && param,
                                 trailing = "◄ " + (if (model.epgPeriodHours == 0) "вручную" else "каждые ${model.epgPeriodHours} ч") + " ►",
                             )
 
@@ -494,6 +588,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[4]),
                                 title = "Запускать последний канал при старте",
                                 focused = !inRail && row == 4,
+                                active = !inRail && row == 4 && param,
                                 trailing = if (model.autoStartLast) "вкл" else "выкл",
                             )
 
@@ -526,135 +621,183 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                                 focused = !inRail && row == 7,
                                 trailing = "OK",
                             )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[8]),
+                                title = "Восстановить из бэкапа…",
+                                hint = restoreMsg.ifBlank {
+                                    "выбрать файл backup*.json и вернуть настройки, плейлисты и статистику (приложение перезапустится)"
+                                },
+                                focused = !inRail && row == 8,
+                                trailing = "OK",
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            GroupTitle("Статистика")
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[9]),
+                                title = "Статистика просмотров и сбоев",
+                                hint = "время и сеансы по дням, сбои потоков — спарклайны по каналам",
+                                focused = !inRail && row == 9,
+                                trailing = "OK ›",
+                            )
                         }
                         1 -> {
-                            GroupTitle("Экран")
+                            val th = THEMES.getOrElse(model.themeIdx) { THEMES[0] }
+                            GroupTitle("Оформление")
                             SettingCard(
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
+                                title = "Тема оформления",
+                                hint = th.desc,
+                                focused = !inRail && row == 0,
+                                active = !inRail && row == 0 && param,
+                                trailing = "◄ " + th.name + " ►",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[1]),
                                 title = "Часы на экране воспроизведения",
                                 hint = "OK — примеры и выбор",
-                                focused = !inRail && row == 0,
+                                focused = !inRail && row == 1,
                                 trailing = CLOCK_MODES.getOrElse(model.clockMode) { CLOCK_MODES[1] } + " ›",
                             )
                             Spacer(Modifier.height(8.dp))
                             SettingCard(
-                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[1]),
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[2]),
                                 title = "Прозрачность плашек (OSD)",
                                 hint = "фон меню, списка каналов, перемотки и истории",
-                                focused = !inRail && row == 1,
+                                focused = !inRail && row == 2,
+                                active = !inRail && row == 2 && param,
                                 trailing = "◄ " + osdPercent(model.osdAlpha) + " ►",
                             )
                             Spacer(Modifier.height(8.dp))
                             SettingCard(
-                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[2]),
-                                title = "Формат кадра",
-                                hint = "как видео вписывается в экран",
-                                focused = !inRail && row == 2,
-                                trailing = "◄ " + FRAME_MODES.getOrElse(model.frameMode) { FRAME_MODES[0] } + " ►",
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            SettingCard(
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[3]),
-                                title = "Цветовой акцент",
-                                hint = "подсветка выбранного, рамки, полосы гида",
+                                title = "Размытие стекла плашек",
+                                hint = "мягче и прозрачнее фон плашек и окон",
                                 focused = !inRail && row == 3,
-                                trailing = "◄ " + ACCENTS.getOrElse(model.accentIdx) { ACCENTS[0] }.name + " ►",
-                            )
-                        }
-                        2 -> {
-                            GroupTitle("Кнопки плеера")
-                            BIND_ACTIONS.forEachIndexed { i, a ->
-                                if (i > 0) Spacer(Modifier.height(8.dp))
-                                SettingCard(
-                                    modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[i]),
-                                    title = a.label,
-                                    hint = a.hint,
-                                    focused = !inRail && row == i,
-                                    trailing = "◄ " + model.bindLabel(a.key) + " ►",
-                                )
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            GroupTitle("Перемотка")
-                            SettingCard(
-                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[BIND_ACTIONS.size]),
-                                title = "Шаг перемотки",
-                                hint = "на сколько секунд сдвигает ◄ / ► в архиве и в отложенном просмотре",
-                                focused = !inRail && row == BIND_ACTIONS.size,
-                                trailing = "◄ " + model.seekSec + " с ►",
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                "◄► — выбрать кнопку для действия (долгое — удержание ~0,6 с). Одна кнопка — одно действие: занятая привязка снимается с другого пункта.",
-                                color = C.Text2.copy(alpha = 0.75f), fontSize = 12.sp, lineHeight = 17.sp
-                            )
-                        }
-                        3 -> {
-                            GroupTitle("drtsTV")
-                            androidx.compose.foundation.Image(
-                                painter = androidx.compose.ui.res.painterResource(R.drawable.logo_about),
-                                contentDescription = "drtsTV",
-                                modifier = Modifier.size(84.dp).padding(bottom = 10.dp)
-                            )
-                            SettingCard(
-                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
-                                title = "Версия ${BuildConfig.VERSION_NAME}",
-                                hint = "IPTV-плеер для Android TV: каналы, гид, архив, избранное",
-                                focused = !inRail && row == 0,
-                                trailing = "сборка ${BuildConfig.VERSION_CODE}",
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            SettingCard(
-                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[1]),
-                                title = "Сборка",
-                                hint = "дата и коммит, из которого собран APK",
-                                focused = !inRail && row == 1,
-                                trailing = "${BuildConfig.BUILD_DATE} · ${BuildConfig.GIT_HASH}",
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            SettingCard(
-                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[2]),
-                                title = "Обновления",
-                                hint = updMsg.ifBlank { "проверить последний релиз на GitHub (drts-sv/drtsTV)" },
-                                focused = !inRail && row == 2,
-                                trailing = "OK",
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            SettingCard(
-                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[3]),
-                                title = "Автор",
-                                hint = "личный проект, для собственного использования",
-                                focused = !inRail && row == 3,
-                                trailing = "drts-sv",
+                                active = !inRail && row == 3 && param,
+                                trailing = "◄ " + (if (model.glassBlur == 0) "выкл" else "${model.glassBlur} dp") + " ►",
                             )
                             Spacer(Modifier.height(8.dp))
                             SettingCard(
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[4]),
-                                title = "GitHub",
-                                hint = "исходники, релизы и история изменений",
+                                title = "Цветовой акцент",
+                                hint = "подсветка выбранного, рамки, полосы гида",
                                 focused = !inRail && row == 4,
+                                active = !inRail && row == 4 && param,
+                                trailing = "◄ " + ACCENTS.getOrElse(model.accentIdx) { ACCENTS[0] }.name + " ►",
+                            )
+                        }
+                        2 -> {
+                            GroupTitle("Воспроизведение")
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
+                                title = "Шаг перемотки",
+                                hint = "на сколько секунд сдвигает ◄ / ► в архиве и в отложенном просмотре",
+                                focused = !inRail && row == 0,
+                                active = !inRail && row == 0 && param,
+                                trailing = "◄ " + model.seekSec + " с ►",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[1]),
+                                title = "Буфер воспроизведения",
+                                hint = "больше буфер — устойчивее на «рваном» канале, но дольше загрузка" +
+                                    (if (model.adaptiveBuf) " · сейчас действует адаптивный: ${model.bufEff} с" else "") + bufRecText,
+                                focused = !inRail && row == 1,
+                                active = !inRail && row == 1 && param,
+                                trailing = "◄ " + model.bufSec + " с ►",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[2]),
+                                title = "Адаптивный буфер",
+                                hint = "по качеству канала: UHD/4K — 60 с, FHD — 30 с, HD/SD — 15 с; при сбоях отстал от эфира — меньше, сетевые — больше; ручной выбор буфера выключает",
+                                focused = !inRail && row == 2,
+                                active = !inRail && row == 2 && param,
+                                trailing = if (model.adaptiveBuf) "вкл" else "выкл",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[3]),
+                                title = "Формат кадра",
+                                hint = "как видео вписывается в экран",
+                                focused = !inRail && row == 3,
+                                active = !inRail && row == 3 && param,
+                                trailing = "◄ " + FRAME_MODES.getOrElse(model.frameMode) { FRAME_MODES[0] } + " ►",
+                            )
+                        }
+                        3 -> {
+                            val hl = if (!inRail) bindBtns(model.binds[BIND_ACTIONS.getOrNull(row)?.key]) else emptySet()
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                                Column(Modifier.weight(1f)) {
+                                    GroupTitle("Кнопки плеера")
+                                    BIND_ACTIONS.forEachIndexed { i, a ->
+                                        if (i > 0) Spacer(Modifier.height(8.dp))
+                                        SettingCard(
+                                            modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[i]),
+                                            title = a.label,
+                                            hint = a.hint,
+                                            focused = !inRail && row == i,
+                                            active = !inRail && row == i && param,
+                                            trailing = "◄ " + model.bindLabel(a.key) + " ►",
+                                        )
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(
+                                        "OK — выбрать кнопку для действия (долгое — удержание ~2,4 с), ◄► — назначить. Одна кнопка — одно действие: занятая привязка снимается с другого пункта.",
+                                        color = C.Text2.copy(alpha = 0.75f), fontSize = 12.sp, lineHeight = 17.sp
+                                    )
+                                }
+                                Spacer(Modifier.width(22.dp))
+                                // схема пульта, как в справке: подсвечивается кнопка выбранной привязки
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(132.dp)) {
+                                    GroupTitle("Пульт")
+                                    RemoteScheme(hl)
+                                }
+                            }
+                        }
+                        4 -> {
+                            GroupTitle("drtsTV")
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                androidx.compose.foundation.Image(
+                                    painter = androidx.compose.ui.res.painterResource(R.drawable.logo_about),
+                                    contentDescription = "drtsTV",
+                                    modifier = Modifier.size(84.dp)
+                                )
+                                Spacer(Modifier.width(14.dp))
+                                SettingCard(
+                                    modifier = Modifier.weight(1f).height(84.dp).bringIntoViewRequester(vis[0]),
+                                    title = "Версия ${BuildConfig.VERSION_NAME} · сборка ${BuildConfig.BUILD_DATE} · ${BuildConfig.GIT_HASH}",
+                                    hint = updMsg.ifBlank { "OK — проверить обновления на GitHub (drts-sv/drtsTV)" },
+                                    focused = !inRail && row == 0,
+                                    trailing = "OK",
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[1]),
+                                title = "Автор",
+                                hint = "drts-sv · личный некоммерческий проект для собственного использования, «как есть», без гарантий",
+                                focused = !inRail && row == 1,
+                                trailing = "drts-sv",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[2]),
+                                title = "GitHub",
+                                hint = "исходники, релизы, история изменений · © drts-sv",
+                                focused = !inRail && row == 2,
                                 trailing = "github.com/drts-sv/drtsTV",
                             )
                             Spacer(Modifier.height(12.dp))
                             GroupTitle("Лицензии")
                             SettingCard(
-                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[5]),
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[3]),
                                 title = "Сторонние компоненты",
-                                hint = "AndroidX (Core, Activity, Compose UI / Foundation / Material3), Media3 / ExoPlayer (HLS, UI), Kotlin, kotlinx.coroutines — Apache License 2.0",
-                                focused = !inRail && row == 5,
+                                hint = "AndroidX (Core, Activity, Compose UI / Foundation / Material3), Media3 / ExoPlayer (HLS, UI), Kotlin, kotlinx.coroutines — Apache License 2.0 · apache.org/licenses/LICENSE-2.0",
+                                focused = !inRail && row == 3,
                                 trailing = "Apache 2.0",
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            SettingCard(
-                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[6]),
-                                title = "Программа drtsTV",
-                                hint = "личный некоммерческий проект, предоставляется «как есть», без гарантий; исходный код — на GitHub автора",
-                                focused = !inRail && row == 6,
-                                trailing = "© drts-sv",
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                "Тексты лицензий сторонних компонентов: apache.org/licenses/LICENSE-2.0",
-                                color = C.Text2.copy(alpha = 0.75f), fontSize = 12.sp, lineHeight = 17.sp
                             )
                         }
                         else -> {
@@ -670,7 +813,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                     }
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        "▲▼ — раздел / строка   ◄► — раздел или значение   OK — открыть   BACK — назад",
+                        "▲▼ — категория или пункт   ► — к пунктам / OK — выбрать параметр   ◄► — изменить   ◄ — к категориям",
                         color = C.Text2.copy(alpha = 0.7f), fontSize = 12.sp
                     )
                 }
@@ -695,6 +838,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit) {
                 done = chDone, total = chTotal, okN = chOk, bad = chBad,
             )
             "clock" -> ClockWindow(model = model, sel = winSel)
+            "lic" -> LicWindow()
         }
         if (showHelp) RemoteHelpOverlay(model.osdAlpha)
     }
@@ -716,19 +860,26 @@ private fun SettingCard(
     hint: String? = null,
     focused: Boolean,
     trailing: String? = null,
+    active: Boolean = false,
 ) {
     Row(
         modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(if (focused) C.Panel2 else C.Panel)
-            .then(if (focused) Modifier.border(2.dp, C.Accent, RoundedCornerShape(12.dp)) else Modifier)
+            .background(if (focused || active) C.Panel2 else C.Panel)
+            .then(
+                when {
+                    active -> Modifier.border(2.dp, C.Accent, RoundedCornerShape(12.dp))
+                    focused -> Modifier.border(2.dp, C.Accent.copy(alpha = 0.40f), RoundedCornerShape(12.dp))
+                    else -> Modifier
+                }
+            )
             .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(
                 title,
-                color = C.Text,
+                color = if (active) C.Accent else C.Text,
                 fontSize = 17.sp, fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis
             )
@@ -747,50 +898,57 @@ private fun SettingCard(
 }
 
 @Composable
-private fun IconButtonCard(focused: Boolean, title: String) {
+private fun IconButtonCard(focused: Boolean, title: String, active: Boolean = false) {
     Box(
         Modifier
             .size(50.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (focused) C.Panel2 else C.Panel)
-            .then(if (focused) Modifier.border(2.dp, C.Accent, RoundedCornerShape(12.dp)) else Modifier),
+            .background(if (focused || active) C.Panel2 else C.Panel)
+            .then(
+                when {
+                    active -> Modifier.border(2.dp, C.Accent, RoundedCornerShape(12.dp))
+                    focused -> Modifier.border(2.dp, C.Accent.copy(alpha = 0.40f), RoundedCornerShape(12.dp))
+                    else -> Modifier
+                }
+            ),
         contentAlignment = Alignment.Center
     ) {
-        RefreshGlyph(if (focused) C.Accent else C.Text2, 22.dp)
+        RefreshGlyph(if (focused || active) C.Accent else C.Text2, 22.dp)
     }
 }
 
-/** Иконка «обновить» — дуга со стрелкой (без шрифтовых символов). */
+/** Иконка «обновить» — окружность с разрывом справа и наконечником-стрелкой. */
 @Composable
 fun RefreshGlyph(color: Color, size: Dp = 22.dp) {
     Canvas(Modifier.size(size)) {
         val w = this.size.minDimension
-        val sw = w * 0.14f
-        val r = w * 0.32f
+        val sw = w * 0.13f
+        val r = w * 0.33f
         val c = Offset(this.size.width / 2f, this.size.height / 2f)
+        // дуга 270°: разрыв 90° справа-сверху
         drawArc(
             color = color,
-            startAngle = -60f, sweepAngle = 300f, useCenter = false,
+            startAngle = -60f, sweepAngle = 270f, useCenter = false,
             topLeft = Offset(c.x - r, c.y - r), size = Size(r * 2f, r * 2f),
             style = Stroke(sw, cap = StrokeCap.Round)
         )
-        // наконечник стрелки на конце дуги
-        val a = Math.toRadians(-60.0)
-        val end = Offset(c.x + r * cos(a).toFloat(), c.y + r * sin(a).toFloat())
-        val tx = -sin(a).toFloat()   // направление по касательной (против часовой — к началу дуги)
+        // наконечник стрелки в конце дуги, по касательной (движение по часовой)
+        val a = Math.toRadians(210.0)
+        val px = c.x + r * cos(a).toFloat()
+        val py = c.y + r * sin(a).toFloat()
+        val tx = -sin(a).toFloat()
         val ty = cos(a).toFloat()
         val nx = -ty
         val ny = tx
-        val len = w * 0.26f
-        val p1 = Offset(end.x - tx * len + nx * len * 0.55f, end.y - ty * len + ny * len * 0.55f)
-        val p2 = Offset(end.x - tx * len - nx * len * 0.55f, end.y - ty * len - ny * len * 0.55f)
-        val path = Path().apply {
-            moveTo(end.x + tx * len * 0.25f, end.y + ty * len * 0.25f)
-            lineTo(p1.x, p1.y)
-            lineTo(p2.x, p2.y)
+        val hl = w * 0.30f
+        val hw = w * 0.21f
+        val tip = Path().apply {
+            moveTo(px + tx * hl, py + ty * hl)
+            lineTo(px + nx * hw, py + ny * hw)
+            lineTo(px - nx * hw, py - ny * hw)
             close()
         }
-        drawPath(path, color)
+        drawPath(tip, color)
     }
 }
 
@@ -934,6 +1092,40 @@ private fun PlTagWindow(pl: Playlist?, onSave: (String) -> Unit, onCancel: () ->
 }
 
 /** Окно: подтверждение удаления плейлиста. */
+/** Сторонние компоненты: полный текст лицензий по OK на карточке «Лицензии». */
+@Composable
+private fun LicWindow() {
+    Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier
+                .width(860.dp)
+                .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                .padding(horizontal = 24.dp, vertical = 18.dp)
+        ) {
+            Text("Лицензии", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(10.dp))
+            val lic = listOf(
+                "AndroidX Core / Activity / Compose UI, Foundation, Material3 — Apache License 2.0",
+                "Media3 / ExoPlayer (HLS, UI) — Apache License 2.0",
+                "Kotlin, kotlinx.coroutines — Apache License 2.0",
+                "Текст лицензии: apache.org/licenses/LICENSE-2.0",
+                "",
+                "drtsTV — личный некоммерческий проект drts-sv, поставляется «как есть», без гарантий.",
+            )
+            lic.forEach { line ->
+                Text(
+                    line, color = if (line.isEmpty()) C.Text else C.Text2,
+                    fontSize = 14.sp, lineHeight = 20.sp,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text("OK / BACK — закрыть", color = C.Text2.copy(alpha = 0.7f), fontSize = 12.sp)
+        }
+    }
+}
+
 @Composable
 private fun PlDelWindow(pl: Playlist?, sel: Int) {
     Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
@@ -993,7 +1185,7 @@ private fun EpgWindow(model: AppModel, sel: Int) {
                         else -> src.desc
                     }
                     WinRow(
-                        title = src.label + if (src.key == "epg2") "  ·  по умолчанию" else "",
+                        title = src.label + if (src.key == "iptvx") "  ·  по умолчанию" else "",
                         hint = desc,
                         trailing = if (src.key == model.epgSource) "✓" else if (src.key == "custom") "›" else null,
                         focused = sel == i,

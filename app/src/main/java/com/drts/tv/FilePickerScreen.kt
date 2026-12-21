@@ -70,11 +70,11 @@ private fun fsRoots(): List<FsEntry> {
     return out
 }
 
-private fun listDir(dir: File): List<FsEntry> {
+private fun listDir(dir: File, exts: List<String>): List<FsEntry> {
     val kids = runCatching { dir.listFiles() }.getOrNull()?.toList().orEmpty()
     val dirs = kids.filter { it.isDirectory && !it.name.startsWith(".") }.sortedBy { it.name.lowercase() }
     val files = kids.filter {
-        it.isFile && (it.name.endsWith(".m3u", true) || it.name.endsWith(".m3u8", true))
+        it.isFile && exts.any { e -> it.name.endsWith(e, true) }
     }.sortedBy { it.name.lowercase() }
     return dirs.map { FsEntry(it.name, it.absolutePath, true) } +
         files.map { FsEntry(it.name, it.absolutePath, false, it.length()) }
@@ -84,7 +84,7 @@ private fun fmtBytes(n: Long): String =
     if (n >= 1024 * 1024) "%.1f МБ".format(n / 1024.0 / 1024.0) else "${n / 1024} КБ"
 
 @Composable
-fun FilePickerScreen(onPick: (File) -> Unit, onCancel: () -> Unit) {
+fun FilePickerScreen(onPick: (File) -> Unit, onCancel: () -> Unit, exts: List<String> = listOf(".m3u", ".m3u8")) {
     val ctx = LocalContext.current
     var granted by remember { mutableStateOf(hasFilesAccess(ctx)) }
     var stack by remember { mutableStateOf(listOf<String>()) }
@@ -106,7 +106,7 @@ fun FilePickerScreen(onPick: (File) -> Unit, onCancel: () -> Unit) {
         when {
             !granted -> emptyList()
             stack.isEmpty() -> fsRoots()
-            else -> listDir(File(stack.last()))
+            else -> listDir(File(stack.last()), exts)
         }
     }
     LaunchedEffect(stack) { sel = 0 }
@@ -201,7 +201,7 @@ fun FilePickerScreen(onPick: (File) -> Unit, onCancel: () -> Unit) {
                 }
             } else if (entries.isEmpty()) {
                 Text(
-                    if (stack.isEmpty()) "Нет доступных хранилищ" else "Здесь нет папок и файлов .m3u / .m3u8",
+                    if (stack.isEmpty()) "Нет доступных хранилищ" else "Здесь нет папок и файлов " + exts.joinToString(" / "),
                     color = C.Text2, fontSize = 15.sp
                 )
             } else {

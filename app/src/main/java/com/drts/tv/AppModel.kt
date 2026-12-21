@@ -15,7 +15,6 @@ import com.drts.tv.data.Net
 import com.drts.tv.data.Playlist
 import com.drts.tv.data.Program
 import com.drts.tv.data.Sync
-import com.drts.tv.data.Xtream
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -34,12 +33,29 @@ import kotlinx.coroutines.withContext
 
 /** Прозрачность OSD: множитель фона плашек (1 — непрозрачный). */
 val SEEK_SECS = listOf(5, 10, 20, 30)
+/** Размер буфера воспроизведения, секунды. Больше буфер — устойчивее на «рваном» канале, но дольше старт. */
+val BUF_SECS = listOf(8, 15, 30, 60)
+/** Сила «стекла» плашек, dp: с ростом стекло прозрачнее и с матовым налётом. */
+val GLASS_BLURS = listOf(0, 4, 8, 12, 16, 20)
 val OSD_ALPHAS = listOf(1f, 0.9f, 0.8f, 0.7f, 0.6f, 0.5f, 0.35f)
 /** Показываем ПРОЗРАЧНОСТЬ: 0 % — плашка плотная, больше — прозрачнее. */
 fun osdPercent(v: Float): String = "${Math.round((1f - v) * 100)} %"
 
 /** Формат кадра плеера: как вписывать видео в экран. */
-val FRAME_MODES = listOf("Вписать (16:9)", "Заполнить", "Обрезать")
+/** Режим кадра: 0 вписать, 1 растянуть на весь экран, 2 обрезать по краям, 3/4 — принудительно 4:3. */
+/** Рекомендуемый буфер (сек) по статистике канала: сбои за 14 дней на число сеансов. */
+fun bufRecommendation(cnt: Int, fails14: Int): Int {
+    if (cnt <= 0) return 0
+    val rate = fails14.toFloat() / cnt
+    return when {
+        fails14 == 0 -> 8
+        rate <= 0.10f -> 15
+        rate <= 0.30f -> 30
+        else -> 60
+    }
+}
+
+val FRAME_MODES = listOf("Вписать", "Растянуть", "Обрезать", "4:3 (вписать)", "4:3 (растянуть)")
 
 /** Действие, которое можно повесить на кнопку пульта (настройки → Управление). */
 data class BindAction(val key: String, val label: String, val hint: String, val def: String)
@@ -52,6 +68,7 @@ val BIND_ACTIONS = listOf(
     BindAction("historyDown", "История каналов ▼", "следующий канал из истории", "down"),
     BindAction("info", "Инфо-панель", "показать плашку канала", "info"),
     BindAction("favorites", "Избранное", "формируется на основе ваших просмотров (до 10 каналов)", "right:long"),
+    BindAction("search", "Поиск фильма (IMDb)", "поиск по названию текущей передачи на IMDb", "up:long"),
 )
 
 /** Варианты привязки: none + кнопки (обычное и долгое нажатие). */
@@ -73,9 +90,15 @@ val BIND_OPTIONS: List<Pair<String, String>> = listOf(
 /** Варианты часов на экране воспроизведения. */
 val CLOCK_MODES = listOf("выкл", "вкл", "на фоне", "без фона (белые в обводке)")
 
-/** Варианты списков EPG (выбор в настройках). */
+/** Варианты списков EPG (выбор в настройках). Проверенные источники — см. EPG.md в корне репозитория. */
 data class EpgSrc(val key: String, val label: String, val desc: String, val url: String)
 val EPG_SOURCES = listOf(
+    EpgSrc("iptvx", "iptvx.one · EPG (как в TiviMate)", "4456 каналов, с описаниями, горизонт ~5 дней, ~23 МБ", "https://iptvx.one/EPG"),
+    EpgSrc("gabbarit", "gabbarit · epg_lite", "4224 канала, без описаний, горизонт ~3 недели, ~20 МБ", "http://gabbarit.drm-play.com/epg_lite.xml.gz"),
+    EpgSrc("gabbarit_full", "gabbarit · epg_1 (полный)", "4224 канала, с описаниями, горизонт ~3 недели, ~114 МБ", "http://gabbarit.drm-play.com/epg_1.xml.gz"),
+    EpgSrc("lightiptv", "lightiptv", "1749 каналов, с описаниями, ~29 МБ", "http://epg.lightiptv.cc/epg.xml.gz"),
+    EpgSrc("teleguide", "teleguide.info", "676 каналов, горизонт ~неделя, 4,4 МБ", "https://teleguide.info/download/new3/xmltv.xml.gz"),
+    EpgSrc("programtv", "programtv.ru", "536 каналов, 0,9 МБ", "http://programtv.ru/xmltv.xml.gz"),
     EpgSrc("epg2", "epg.one · epg2.xml", "упрощённый · прямоугольные иконки, прозрачный фон", "http://epg.one/epg2.xml"),
     EpgSrc("epg2gz", "epg.one · epg2.xml.gz", "полный · прямоугольные пиконы, прозрачный фон", "http://epg.one/epg2.xml.gz"),
     EpgSrc("epggz", "epg.one · epg.xml.gz", "полный · квадратные пиконы, тёмный фон", "http://epg.one/epg.xml.gz"),
@@ -84,6 +107,16 @@ val EPG_SOURCES = listOf(
     EpgSrc("playlist", "из плейлиста (url-tvg)", "адрес телепрограммы берётся из плейлиста", ""),
     EpgSrc("custom", "свой источник", "URL введён вручную", ""),
 )
+
+/** Буфер по качеству канала (название): UHD/4K — 60 с, FHD/1080 — 30 с, HD/SD — 15 с. */
+fun bufForQuality(name: String): Int {
+    val n = name.uppercase()
+    return when {
+        "UHD" in n || "4K" in n || "2160" in n -> 60
+        "FHD" in n || "1080" in n || "FULL HD" in n -> 30
+        else -> 15
+    }
+}
 
 /** Состояние приложения: плейлисты, группы, каналы, синхронизация. */
 private const val HIST_MAX = 5
@@ -139,7 +172,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     fun setEpgPeriod(h: Int) { epgPeriodHours = h; prefs.edit().putInt("epg_period_h", h).apply() }
 
     /** Выбранный список EPG (см. EPG_SOURCES). */
-    var epgSource by mutableStateOf(prefs.getString("epg_source", "epg2") ?: "epg2"); private set
+    var epgSource by mutableStateOf(prefs.getString("epg_source", "iptvx") ?: "iptvx"); private set
     /** Свой адрес XMLTV (для epgSource == "custom"). */
     var epgCustom by mutableStateOf(prefs.getString("epg_custom", "") ?: ""); private set
     /** Когда телепрограмма обновлялась в последний раз (0 — ни разу). */
@@ -192,6 +225,79 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     /** Шаг перемотки в архиве, секунды (SEEK_SECS). */
     var seekSec by mutableIntStateOf(prefs.getInt("seek_sec", 10).let { v -> if (v in SEEK_SECS) v else 10 })
         private set
+    /** Буфер воспроизведения, секунды (BUF_SECS). */
+    var bufSec by mutableIntStateOf(prefs.getInt("buf_sec", 15).let { v -> if (v in BUF_SECS) v else 15 })
+    /** Размытие/матовость стекла плашек, dp (GLASS_BLURS). */
+    var glassBlur by mutableIntStateOf(prefs.getInt("glass_blur", 0).let { v -> if (v in GLASS_BLURS) v else 0 })
+        private set
+
+    fun cycleGlass(dir: Int) {
+        val i = GLASS_BLURS.indexOf(glassBlur).let { if (it < 0) 0 else it }
+        glassBlur = GLASS_BLURS[((i + dir) % GLASS_BLURS.size + GLASS_BLURS.size) % GLASS_BLURS.size]
+        prefs.edit().putInt("glass_blur", glassBlur).apply()
+    }
+
+    /** Поколение плеера: растёт при смене буфера — плеер пересоздаётся, поток перезагружается. */
+    var playerGen by mutableIntStateOf(0)
+        private set
+
+    /** Адаптивный буфер: подбирать по качеству канала и сбоям (настройки → Плеер). */
+    var adaptiveBuf by mutableStateOf(prefs.getBoolean("buf_adaptive", true)); private set
+    /** Буфер, с которым создан текущий плеер (секунды): в адаптивном режиме — свой у канала. */
+    var bufEff by mutableIntStateOf(prefs.getInt("buf_sec", 15).let { v -> if (v in BUF_SECS) v else 15 }); private set
+    /** Имя последнего открытого канала (для пересчёта буфера при смене настройки). */
+    private var bufChanName = ""
+
+    fun toggleAdaptiveBuf() {
+        adaptiveBuf = !adaptiveBuf
+        prefs.edit().putBoolean("buf_adaptive", adaptiveBuf).apply()
+        if (bufChanName.isNotEmpty()) prepareBufFor(bufChanName)
+    }
+
+    /**
+     * Подготовить буфер под канал перед загрузкой. true — буфер изменился и плеер пересоздан:
+     * вызывающий должен прекратить загрузку, новый плеер перечитает канал сам.
+     */
+    fun prepareBufFor(name: String): Boolean {
+        bufChanName = name
+        val want = if (adaptiveBuf) bufForQuality(name) else bufSec
+        if (want == bufEff) return false
+        bufEff = want
+        releasePlayer()
+        playerGen++
+        return true
+    }
+
+    /** Сбой потока → адаптивная подстройка буфера: отстал от эфира — меньше, сетевые — больше. */
+    fun adaptBufOnError(name: String, codeName: String): Boolean {
+        if (!adaptiveBuf) return false
+        bufChanName = name
+        val cur = bufEff
+        val next = when {
+            codeName.contains("BEHIND_LIVE_WINDOW") -> BUF_SECS.lastOrNull { it < cur } ?: cur
+            codeName.startsWith("ERROR_CODE_IO") || codeName.contains("TIMEOUT") -> BUF_SECS.firstOrNull { it > cur } ?: cur
+            else -> cur
+        }
+        if (next == cur) return false
+        bufEff = next
+        releasePlayer()
+        playerGen++
+        return true
+    }
+
+    fun cycleBuf(dir: Int) {
+        val i = BUF_SECS.indexOf(bufSec).let { if (it < 0) 0 else it }
+        val next = BUF_SECS[((i + dir) % BUF_SECS.size + BUF_SECS.size) % BUF_SECS.size]
+        if (next == bufSec) return
+        bufSec = next
+        // ручной выбор буфера выключает адаптивный подбор
+        adaptiveBuf = false
+        bufEff = next
+        prefs.edit().putInt("buf_sec", bufSec).putBoolean("buf_adaptive", false).apply()
+        // новые параметры буфера применяются только к новому плееру — пересоздаём и перечитываем поток
+        releasePlayer()
+        playerGen++
+    }
 
     fun cycleSeek(dir: Int) {
         val i = SEEK_SECS.indexOf(seekSec).let { if (it < 0) 1 else it }
@@ -204,9 +310,20 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     fun applyAccent(i: Int) {
         accentIdx = ((i % ACCENTS.size) + ACCENTS.size) % ACCENTS.size
         com.drts.tv.C.setAccent(ACCENTS[accentIdx].color)
+        com.drts.tv.C.setTheme(THEMES[themeIdx])
         prefs.edit().putInt("accent_idx", accentIdx).apply()
     }
     fun cycleAccent(dir: Int) = applyAccent(accentIdx + dir)
+
+    /** Тема оформления (см. THEMES). */
+    var themeIdx by mutableIntStateOf(prefs.getInt("theme_idx", 0).coerceIn(0, THEMES.size - 1)); private set
+    fun applyTheme(i: Int) {
+        themeIdx = ((i % THEMES.size) + THEMES.size) % THEMES.size
+        com.drts.tv.C.setTheme(THEMES[themeIdx])
+        prefs.edit().putInt("theme_idx", themeIdx).apply()
+        android.util.Log.i("drtsTV", "theme: ${THEMES[themeIdx].key}")
+    }
+    fun cycleTheme(dir: Int) = applyTheme(themeIdx + dir)
 
     /** Формат кадра плеера (см. FRAME_MODES). */
     var frameMode by mutableIntStateOf(prefs.getInt("frame_mode", 0).coerceIn(0, FRAME_MODES.size - 1)); private set
@@ -219,6 +336,13 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     var binds by mutableStateOf(loadBinds()); private set
     private fun loadBinds(): Map<String, String> {
         val m = LinkedHashMap<String, String>()
+        // разовая миграция старых привязок: избранное переехало на долгое ►, список каналов — на ►
+        if (!prefs.getBoolean("binds_v3", false)) {
+            val e = prefs.edit().putBoolean("binds_v3", true)
+            if (prefs.getString("bind_favorites", null) == "right") e.putString("bind_favorites", "right:long")
+            if (prefs.getString("bind_chlist", null) == "left") e.putString("bind_chlist", "right")
+            e.apply()
+        }
         BIND_ACTIONS.forEach { a -> m[a.key] = prefs.getString("bind_${a.key}", a.def) ?: a.def }
         return m
     }
@@ -280,8 +404,10 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(4000)
             .setReadTimeoutMs(12000)
+        // буфер из настроек: min = сам буфер, max = втрое больше; старт — 1.5 с, повтор после паузы — 3 с
+        val b = bufEff * 1000
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15000, 45000, 1500, 3000)
+            .setBufferDurationsMs(b, b * 3, 1500, 3000)
             .build()
         httpFactory = http
         // быстрый отказ при недоступном хосте (по умолчанию 3 попытки подряд по таймауту):
@@ -317,6 +443,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     /** Автозапуск последнего просмотренного канала при старте приложения. */
     var autoStartLast by mutableStateOf(prefs.getBoolean("autostart", true)); private set
     var lastChannelId by mutableStateOf(prefs.getLong("last_channel", 0L)); private set
+    val lastChannelName: String get() = prefs.getString("last_channel_name", "") ?: ""
     fun toggleAutoStart() { autoStartLast = !autoStartLast; prefs.edit().putBoolean("autostart", autoStartLast).apply() }
     var lastChannel by mutableStateOf<Channel?>(null); private set
     fun setLastChannel(id: Long, name: String = "") {
@@ -334,11 +461,21 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
 
     init {
         com.drts.tv.C.setAccent(ACCENTS[accentIdx].color)
+        com.drts.tv.C.setTheme(THEMES[themeIdx])
         val s = prefs.getString("history", "") ?: ""
         if (s.isNotBlank()) histNames = s.split("\n").filter { it.isNotBlank() }.distinct().take(HIST_MAX)
     }
 
     /** Запомнить канал как только что просмотренный. */
+    /** Накопленное время просмотра канала (для сортировки «Избранного» и доли в %). */
+    fun addWatchMs(name: String, ms: Long) {
+        if (ms <= 0) return
+        scope.launch(Dispatchers.IO) { db.addViewMs(name, ms) }
+    }
+
+    /** Доля времени просмотра по каналам, % (для кружка справа в «Избранном»). */
+    suspend fun favoritesShare(): Map<String, Int> = withContext(Dispatchers.IO) { db.viewShare() }
+
     fun noteChannel(ch: Channel) {
         scope.launch(Dispatchers.IO) { db.bumpView(ch.name) }
         if (histPos in histNames.indices && histNames[histPos] == ch.name) return
@@ -367,7 +504,6 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     suspend fun favoritesList(limit: Int = Db.FAV_MAX): List<Channel> {
         val pl = active ?: return emptyList()
         return withContext(Dispatchers.IO) { db.channels(pl.id, null, favoritesOnly = true).take(limit) }
-            .also { android.util.Log.d("drtsTV", "favorites: " + it.joinToString { c -> "${c.name}" }) }
     }
 
     /** Шаг по истории: delta = +1 — более ранний канал (вверх), -1 — более свежий (вниз). */
@@ -523,16 +659,95 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
             root.put("version", BuildConfig.VERSION_NAME)
             root.put("created", System.currentTimeMillis())
             val pjson = org.json.JSONObject()
-            prefs.all.forEach { (k, v) -> pjson.put(k, v.toString()) }
+            // типы сохраняем как есть: строка "60" осталась бы строкой и не прочиталась как int
+            prefs.all.forEach { (k, v) ->
+                when (v) {
+                    is Boolean -> pjson.put(k, v)
+                    is Int -> pjson.put(k, v)
+                    is Long -> pjson.put(k, v)
+                    is Float -> pjson.put(k, v)
+                    else -> pjson.put(k, v.toString())
+                }
+            }
             root.put("prefs", pjson)
             root.put("playlists", db.playlistsJson())
             val views = org.json.JSONArray()
-            db.viewCounts().forEach { (n, cnt) -> views.put(org.json.JSONObject().put("name", n).put("cnt", cnt)) }
+            db.statsRows().forEach { r ->
+                views.put(
+                    org.json.JSONObject().put("name", r.name).put("cnt", r.cnt)
+                        .put("ms", r.ms).put("last_at", r.lastAt).put("fails", r.fails)
+                )
+            }
             root.put("views", views)
             f.writeText(root.toString(2), Charsets.UTF_8)
             android.util.Log.i("drtsTV", "backup -> ${f.absolutePath} (${f.length()} Б)")
             f.absolutePath
         }.onFailure { android.util.Log.w("drtsTV", "backup error: $it") }.getOrNull()
+    }
+
+    /** Восстановление из файла бэкапа: настройки (prefs), список плейлистов, статистика просмотров. */
+    suspend fun importBackup(path: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val txt = java.io.File(path).readText(Charsets.UTF_8)
+            val root = org.json.JSONObject(txt)
+            if (root.optString("app") != "drtsTV") error("это не файл бэкапа drtsTV")
+            // 1) настройки
+            var nPrefs = 0
+            val pj = root.optJSONObject("prefs")
+            if (pj != null) {
+                val ed = prefs.edit()
+                pj.keys().forEach { k ->
+                    val raw = pj.opt(k)
+                    when (raw) {
+                        is Boolean -> ed.putBoolean(k, raw)
+                        is Int -> ed.putInt(k, raw)
+                        is Long -> ed.putLong(k, raw)
+                        is Double -> {
+                            // JSON не различает float/int — дробные пишем как float
+                            if (raw == Math.floor(raw) && Math.abs(raw) < 2e9) ed.putInt(k, raw.toInt())
+                            else ed.putFloat(k, raw.toFloat())
+                        }
+                        else -> {
+                            val str = raw?.toString() ?: return@forEach
+                            val b = str.toBooleanStrictOrNull(); val l = str.toLongOrNull(); val f = str.toFloatOrNull()
+                            when {
+                                b != null -> ed.putBoolean(k, b)
+                                l != null && l in Int.MIN_VALUE..Int.MAX_VALUE && str.none { it == '.' || it == 'e' } -> ed.putInt(k, l.toInt())
+                                l != null -> ed.putLong(k, l)
+                                f != null -> ed.putFloat(k, f)
+                                else -> ed.putString(k, str)
+                            }
+                        }
+                    }
+                    nPrefs++
+                }
+                ed.apply()
+            }
+            // 2) плейлисты
+            val pls = root.optJSONArray("playlists")
+            if (pls != null) db.restorePlaylists(pls)
+            // 3) статистика просмотров
+            val vws = root.optJSONArray("views")
+            if (vws != null) db.restoreViews(vws)
+            android.util.Log.i("drtsTV", "backup restored: prefs=$nPrefs playlists=${pls?.length() ?: 0} views=${vws?.length() ?: 0}")
+            "Восстановлено: настроек $nPrefs, плейлистов ${pls?.length() ?: 0}, каналов в статистике ${vws?.length() ?: 0}. Перезапуск…"
+        }
+    }
+
+    /** Перезапуск приложения (после восстановления бэкапа): будильник через 1 с, затем убиваем процесс. */
+    fun restartApp() {
+        runCatching {
+            val i = app.packageManager.getLaunchIntentForPackage(app.packageName) ?: return
+            i.addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            val pi = android.app.PendingIntent.getActivity(
+                app, 0, i,
+                android.app.PendingIntent.FLAG_ONE_SHOT or android.app.PendingIntent.FLAG_CANCEL_CURRENT or
+                    (if (android.os.Build.VERSION.SDK_INT >= 23) android.app.PendingIntent.FLAG_IMMUTABLE else 0)
+            )
+            val am = app.getSystemService(android.content.Context.ALARM_SERVICE) as android.app.AlarmManager
+            am.set(android.app.AlarmManager.RTC, System.currentTimeMillis() + 900, pi)
+        }
+        runCatching { android.os.Process.killProcess(android.os.Process.myPid()) }
     }
 
     /** Полный цикл: скачать плейлист, сохранить, загрузить EPG. */

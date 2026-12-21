@@ -29,6 +29,7 @@ class MainActivity : ComponentActivity() {
             if (event.action == KeyEvent.ACTION_DOWN) {
                 if (event.repeatCount == 0) {
                     backDownAt = android.os.SystemClock.uptimeMillis()
+                    BackHub.holdAt = backDownAt
                     backLongFired = false
                     h.removeCallbacks(backLong)
                     h.postDelayed(backLong, BackHub.HOLD_MS)
@@ -36,6 +37,7 @@ class MainActivity : ComponentActivity() {
                 return true
             }
             if (event.action == KeyEvent.ACTION_UP) {
+                BackHub.holdAt = 0L
                 h.removeCallbacks(backLong)
                 val held = android.os.SystemClock.uptimeMillis() - backDownAt
                 backDownAt = 0L
