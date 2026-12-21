@@ -60,6 +60,8 @@ import java.net.URLEncoder
 data class ImdbItem(
     val id: String, val title: String, val year: Int,
     val kind: String, val actors: String, val poster: String?,
+    /** Русское название из Wikidata (пусто — в Wikidata нет или не переведено). */
+    val ru: String = "",
 )
 
 private val KIND_RU = mapOf(
@@ -87,6 +89,29 @@ private suspend fun imdbSearch(q: String): List<ImdbItem> = withContext(Dispatch
             )
         }.take(40)
     }.getOrDefault(emptyList())
+}
+
+/** Русские названия по IMDb id из Wikidata (P345) одним запросом: tt0133093 → «Матрица».
+ *  IMDb suggestion API отдаёт только английские названия, переводов в нём нет. */
+private suspend fun ruTitles(ids: List<String>): Map<String, String> = withContext(Dispatchers.IO) {
+    if (ids.isEmpty()) return@withContext emptyMap()
+    runCatching {
+        val values = ids.map { it.filter { c -> c.isLetterOrDigit() } }.filter { it.startsWith("tt") }
+            .distinct().take(40).joinToString(" ") { "\"$it\"" }
+        val sparql = "SELECT ?imdb ?label WHERE { VALUES ?imdb { $values } " +
+            "?item wdt:P345 ?imdb . ?item rdfs:label ?label . FILTER(LANG(?label) = \"ru\") }"
+        val url = "https://query.wikidata.org/sparql?format=json&query=" + URLEncoder.encode(sparql, "UTF-8")
+        val txt = Net.open(url, 12000).use { it.readBytes().toString(Charsets.UTF_8) }
+        val out = HashMap<String, String>()
+        val b = org.json.JSONObject(txt).getJSONObject("results").getJSONArray("bindings")
+        for (i in 0 until b.length()) {
+            val o = b.getJSONObject(i)
+            val id = o.optJSONObject("imdb")?.optString("value").orEmpty()
+            val lbl = o.optJSONObject("label")?.optString("value").orEmpty()
+            if (id.isNotEmpty() && lbl.isNotEmpty() && !out.containsKey(id)) out[id] = lbl
+        }
+        out
+    }.getOrDefault(emptyMap())
 }
 
 /** Кэш постеров IMDb (2:3, до 320 px по большей стороне). */
@@ -197,7 +222,10 @@ fun ImdbSearchScreen(model: AppModel, channelId: Long? = null, onBack: () -> Uni
         }
         delay(450)
         loading = true; err = ""
-        val r = imdbSearch(q)
+        val found = imdbSearch(q)
+        // русские названия подтягиваем из Wikidata (suggestion API знает только английские)
+        val ru = if (found.isEmpty()) emptyMap() else ruTitles(found.map { it.id })
+        val r = found.map { it.copy(ru = ru[it.id].orEmpty()) }
         loading = false
         if (query.trim() == q) {
             searched = q
@@ -380,12 +408,13 @@ fun ImdbSearchScreen(model: AppModel, channelId: Long? = null, onBack: () -> Uni
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    it.title.ifBlank { it.id },
+                                    it.ru.ifBlank { it.title }.ifBlank { it.id },
                                     color = if (on) C.Accent else C.Text,
                                     fontSize = 17.sp, fontWeight = FontWeight.Medium,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis
                                 )
                                 val sub = listOfNotNull(
+                                    if (it.ru.isNotBlank() && it.ru != it.title) it.title else null,
                                     if (it.year > 0) it.year.toString() else null,
                                     kindRu(it.kind).ifBlank { null },
                                     it.actors.ifBlank { null }
@@ -429,7 +458,12 @@ fun ImdbSearchScreen(model: AppModel, channelId: Long? = null, onBack: () -> Uni
                     Poster(it.poster, Modifier.width(170.dp).height(255.dp))
                     Spacer(Modifier.width(20.dp))
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                        Text(it.title, color = C.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            it.ru.ifBlank { it.title }, color = C.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold
+                        )
+                        if (it.ru.isNotBlank() && it.ru != it.title) {
+                            Text(it.title, color = C.Text2, fontSize = 15.sp)
+                        }
                         Spacer(Modifier.height(8.dp))
                         val sub = listOfNotN(
                             if (it.year > 0) it.year.toString() else null,
