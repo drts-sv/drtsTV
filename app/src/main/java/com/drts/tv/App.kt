@@ -74,7 +74,6 @@ fun TvApp() {
     var settingsOpen by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     var statsOpen by remember { mutableStateOf(false) }
-    var searchOpen by remember { mutableStateOf(false) }
     var play by remember { mutableStateOf<PlayTarget?>(null) }
 
     // Нет плейлистов — сразу экран добавления
@@ -116,17 +115,14 @@ fun TvApp() {
             if (p != null) {
                 PlayerOverlay(
                     model, p,
-                    active = !guideOpen && !adding && !statsOpen && !searchOpen,
+                    active = !guideOpen && !adding && !statsOpen,
                     osdHidden = settingsOpen,
                     onOpenGuide = { guideOpen = true },
                     onOpenSettings = { settingsOpen = true },
-                    onOpenSearch = { searchOpen = true },
                     onClose = { play = null },
                 )
             }
-            if (searchOpen) {
-                ImdbSearchScreen(model, channelId = play?.channel?.id, onBack = { searchOpen = false })
-            } else if (statsOpen) {
+            if (statsOpen) {
                 StatsScreen(model, onBack = { statsOpen = false })
             } else if (adding) {
                 AddPlaylistScreen(

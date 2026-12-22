@@ -190,7 +190,6 @@ fun PlayerOverlay(
     osdHidden: Boolean = false,   // видео играет, но OSD плеера скрыт (поверх — настройки)
     onOpenGuide: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
-    onOpenSearch: () -> Unit = {},
     onClose: () -> Unit = {},
 ) {
     val st = remember { PlayerState(initial) }
@@ -478,7 +477,6 @@ fun PlayerOverlay(
             "historyUp" -> historyBrowse(-1)
             "historyDown" -> historyBrowse(1)
             "info" -> { osd = true; osdTick += 1 }
-            "search" -> onOpenSearch()
         }
     }
 

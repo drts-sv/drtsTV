@@ -68,7 +68,6 @@ val BIND_ACTIONS = listOf(
     BindAction("historyDown", "История каналов ▼", "следующий канал из истории", "down"),
     BindAction("info", "Инфо-панель", "показать плашку канала", "info"),
     BindAction("favorites", "Избранное", "формируется на основе ваших просмотров (до 10 каналов)", "right:long"),
-    BindAction("search", "Поиск фильма (IMDb)", "поиск по названию текущей передачи на IMDb", "up:long"),
 )
 
 /** Варианты привязки: none + кнопки (обычное и долгое нажатие). */
@@ -344,6 +343,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
             e.apply()
         }
         BIND_ACTIONS.forEach { a -> m[a.key] = prefs.getString("bind_${a.key}", a.def) ?: a.def }
+        prefs.edit().remove("bind_search").apply()   // удалённая опция поиска фильма
         return m
     }
     private fun saveBinds(m: Map<String, String>) {
