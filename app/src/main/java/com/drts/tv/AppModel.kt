@@ -228,6 +228,11 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     var bufSec by mutableIntStateOf(prefs.getInt("buf_sec", 15).let { v -> if (v in BUF_SECS) v else 15 })
     /** Размытие/матовость стекла плашек, dp (GLASS_BLURS). */
     val squarePanels: Boolean get() = Ui.square
+    val wideOsd: Boolean get() = Ui.wide
+    fun toggleWideOsd() {
+        Ui.wide = !Ui.wide
+        prefs.edit().putBoolean("osd_wide", Ui.wide).apply()
+    }
     fun toggleSquare() { setSquare(!Ui.square) }
     fun setSquare(on: Boolean) {
         Ui.square = on
@@ -468,6 +473,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     init {
         com.drts.tv.C.setAccent(ACCENTS[accentIdx].color)
         Ui.square = prefs.getBoolean("square_panels", false)
+        Ui.wide = prefs.getBoolean("osd_wide", false)
         com.drts.tv.C.setTheme(THEMES[themeIdx])
         val s = prefs.getString("history", "") ?: ""
         if (s.isNotBlank()) histNames = s.split("\n").filter { it.isNotBlank() }.distinct().take(HIST_MAX)

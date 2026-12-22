@@ -80,6 +80,8 @@ val THEMES = listOf(
 /** Скругление плашек и окон: переключатель «без скругления» в настройках (Оформление). */
 object Ui {
     var square by mutableStateOf(false)
+    /** Плашка канала на всю ширину экрана (без боковых отступов и боковых границ). */
+    var wide by mutableStateOf(false)
     fun shape(dp: Dp): Shape = if (square) RoundedCornerShape(0.dp) else RoundedCornerShape(dp)
     fun shape(percent: Int): Shape = if (square) RoundedCornerShape(0.dp) else RoundedCornerShape(percent)
 }

@@ -20,7 +20,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        BackHub.host = this
         setContent { TvApp() }
+    }
+
+    override fun onDestroy() {
+        if (BackHub.host === this) BackHub.host = null
+        super.onDestroy()
     }
 
     /** BACK целиком перехватываем: короткий — экрану, долгий (по удержанию, ещё до отпускания) — выход. */
@@ -44,7 +50,7 @@ class MainActivity : ComponentActivity() {
                 if (backLongFired || held >= BackHub.HOLD_MS) {
                     if (!backLongFired) finish()
                 } else if (!BackHub.shortBack()) {
-                    finish()
+                    if (BackHub.requestExit()) finish()
                 }
                 backLongFired = false
                 return true

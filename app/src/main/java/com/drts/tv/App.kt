@@ -158,6 +158,31 @@ fun TvApp() {
         // круглый прогресс долгого нажатия (BACK — выход, прочие кнопки — их действие)
         LongPressRingOverlay()
 
+        // подсказка выхода: первый BACK — сообщение, второй (в течение 4 с) — закрытие приложения
+        if (BackHub.exitHint) {
+            LaunchedEffect(BackHub.exitHint) {
+                delay(BackHub.EXIT_WINDOW_MS)
+                BackHub.clearExitHint()
+            }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Row(
+                    Modifier
+                        .clip(Ui.shape(14.dp))
+                        .background(C.Panel.copy(alpha = 0.94f))
+                        .border(1.dp, C.Border, Ui.shape(14.dp))
+                        .padding(horizontal = 22.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BackGlyph(C.Accent, 24.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "Нажмите кнопку BACK ещё раз для выхода",
+                        color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+
         model.syncError?.let { err ->
             ErrorBanner(err) { model.syncError = null }
         }

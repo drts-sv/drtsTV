@@ -31,6 +31,38 @@ object BackHub {
         stack.remove(token)
     }
 
+    /** Текущая Activity — чтобы закрыть приложение по второму короткому BACK. */
+    @Volatile
+    var host: android.app.Activity? = null
+
+    fun exitApp() { host?.finish() }
+
+    /** Окно, в которое второй короткий BACK закрывает приложение. */
+    const val EXIT_WINDOW_MS = 4000L
+
+    /** Показана подсказка «нажмите BACK ещё раз» (рисуется оверлеем в App). */
+    var exitHint by androidx.compose.runtime.mutableStateOf(false)
+    private var exitArmedAt = 0L
+
+    /**
+     * Короткий BACK, когда закрывать нечего: первый раз — подсказка, повторный в течение
+     * [EXIT_WINDOW_MS] — true (выходить).
+     */
+    @Synchronized
+    fun requestExit(): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (exitArmedAt != 0L && now - exitArmedAt <= EXIT_WINDOW_MS) {
+            exitArmedAt = 0L; exitHint = false
+            return true
+        }
+        exitArmedAt = now
+        exitHint = true
+        return false
+    }
+
+    @Synchronized
+    fun clearExitHint() { exitArmedAt = 0L; exitHint = false }
+
     @Synchronized
     fun shortBack(): Boolean {
         val h = stack.lastOrNull() ?: return false

@@ -100,7 +100,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
     )
     val rows: List<String> = when (section) {
         0 -> listOf("pl", "add", "epg", "period", "autostart", "editor", "check", "backup", "restore", "stats")
-        1 -> listOf("theme", "clock", "osd", "glass", "accent", "square")
+        1 -> listOf("theme", "clock", "osd", "glass", "accent", "square", "wide")
         2 -> listOf("seek", "buf", "adapt", "frame")
         3 -> BIND_ACTIONS.map { "bind_" + it.key }
         4 -> listOf("ab_ver", "ab_author", "ab_gh", "ab_lic")
@@ -108,7 +108,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
     }
     // строки-параметры: OK делает параметр активным, ◄► меняют значение, OK сохраняет
     fun isParamRow(r: String): Boolean =
-        r.startsWith("bind_") || r in listOf("seek", "buf", "adapt", "period", "autostart", "osd", "glass", "frame", "accent", "theme", "square", "pl", "epg")
+        r.startsWith("bind_") || r in listOf("seek", "buf", "adapt", "period", "autostart", "osd", "glass", "frame", "accent", "theme", "square", "wide", "pl", "epg")
 
     // ---------- проверка каналов: состояние живёт здесь, окно только рисует ----------
     val chScope = rememberCoroutineScope()
@@ -192,6 +192,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
             r == "frame" -> model.cycleFrame(dir)
             r == "accent" -> model.cycleAccent(dir)
             r == "square" -> model.toggleSquare()
+            r == "wide" -> model.toggleWideOsd()
             r == "seek" -> model.cycleSeek(dir)
         }
     }
@@ -303,7 +304,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                 }
             }
             "clock" -> openWin("clock")
-            "osd", "frame", "accent", "square" -> {}
+            "osd", "frame", "accent", "square", "wide" -> {}
             "ab_lic" -> openWin("lic")
             "help" -> showHelp = true
         }
@@ -696,6 +697,15 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                 focused = !inRail && row == 5,
                                 active = !inRail && row == 5 && param,
                                 trailing = "◄ " + (if (model.squarePanels) "без скругления" else "скруглённые") + " ►",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[6]),
+                                title = "Плашка канала на всю ширину",
+                                hint = "инфо-плашка без боковых отступов и боковых границ — во весь экран; лучше с «без скругления»",
+                                focused = !inRail && row == 6,
+                                active = !inRail && row == 6 && param,
+                                trailing = "◄ " + (if (model.wideOsd) "во весь экран" else "с отступами") + " ►",
                             )
                         }
                         2 -> {

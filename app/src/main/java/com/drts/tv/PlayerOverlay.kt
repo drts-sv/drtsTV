@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.focusable
@@ -176,7 +177,6 @@ internal class PlayerState(initial: PlayTarget) {
     var histSel by mutableIntStateOf(0)
     var favOpen by mutableStateOf(false)
     var favSel by mutableIntStateOf(0)
-    var backHint by mutableStateOf(false)
     var detailFresh by mutableStateOf(false)
     var centerAt by mutableStateOf(0L)
     var centerLongFired by mutableStateOf(false)
@@ -221,7 +221,6 @@ fun PlayerOverlay(
     var favShare by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var favProgs by remember { mutableStateOf<Map<Long, Program>>(emptyMap()) }
     var favJob by remember { mutableStateOf<Job?>(null) }
-    var backHintJob by remember { mutableStateOf<Job?>(null) }
     // звёздочка избранного / лого обновляются, если канал правили в редакторе
     LaunchedEffect(model.channels) {
         model.channels.firstOrNull { it.id == channel.id }?.let { ch ->
@@ -257,7 +256,7 @@ fun PlayerOverlay(
     DisposableEffect(Unit) { onDispose { flushWatch() } }
     // кольцо выхода показываем, только если долгий BACK реально закроет приложение
     val canLongExit = active && !osdHidden && !helpOpen && !favOpen && !histOpen &&
-        detailProg == null && !listOpen && !seekOpen && !osd && archiveProg == null && !backHint
+        detailProg == null && !listOpen && !seekOpen && !osd && archiveProg == null && !BackHub.exitHint
     LaunchedEffect(canLongExit) { BackHub.canExit = canLongExit }
     DisposableEffect(Unit) { onDispose { BackHub.canExit = false } }
     var holdJob by remember { mutableStateOf<Job?>(null) }
@@ -715,10 +714,8 @@ fun PlayerOverlay(
                 osd -> osd = false
                 archiveProg != null -> load(channel, null)
                 else -> {
-                    // закрывать нечего: подсказываем, как выйти из приложения
-                    backHint = true
-                    backHintJob?.cancel()
-                    backHintJob = scope.launch { delay(2600); backHint = false }
+                    // закрывать нечего: первый BACK — подсказка, второй (в течение 4 с) — выход
+                    if (BackHub.requestExit()) BackHub.exitApp()
                 }
             }
         }
@@ -817,7 +814,7 @@ fun PlayerOverlay(
                     }
                     return@onPreviewKeyEvent true
                 }
-                if (backHint && ev.type == KeyEventType.KeyDown && code != KeyEvent.KEYCODE_BACK) backHint = false
+                if (BackHub.exitHint && ev.type == KeyEventType.KeyDown) BackHub.clearExitHint()
                 // открыта подсказка по кнопкам — ←→ переключают пункты, OK активирует, остальное игнорируем
                 if (helpOpen) {
                     if (ev.type == KeyEventType.KeyDown) {
@@ -1115,7 +1112,7 @@ fun PlayerOverlay(
         }
 
         // любое меню/окно/уход в гид — все плашки информации скрыты
-        val menusOpen = !active || osdHidden || listOpen || helpOpen || histOpen || favOpen || detailProg != null || backHint
+        val menusOpen = !active || osdHidden || listOpen || helpOpen || histOpen || favOpen || detailProg != null || BackHub.exitHint
 
         // ---------- ожидание потока (загрузка/буферизация) ----------
         if (buffering && !menusOpen && error == null) {
@@ -1299,27 +1296,6 @@ fun PlayerOverlay(
             }
         }
 
-        // ---------- подсказка по BACK (по центру экрана) ----------
-        FadePanel(visible = backHint) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Row(
-                    Modifier
-                        .clip(Ui.shape(14.dp))
-                        .background(C.Panel.copy(alpha = 0.94f * model.osdAlpha))
-                        .border(1.dp, C.Border, Ui.shape(14.dp))
-                        .padding(horizontal = 22.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    BackGlyph(C.Accent, 24.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        "Для закрытия приложения удерживайте кнопку BACK",
-                        color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
-
         // ---------- OSD и сообщение об ошибке ----------
         PlayerOsdPanel(
             channel = channel,
@@ -1428,15 +1404,22 @@ private fun PlayerOsdPanel(
 ) {
     AnimatedVisibility(visible = show, enter = fadeIn(tween(240)), exit = fadeOut(tween(170))) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            val wide = Ui.wide
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 20.dp)
+                    .padding(horizontal = if (wide) 0.dp else 24.dp, vertical = 20.dp)
                     .height(112.dp)
                     .clip(Ui.shape(14.dp))
                     .background(C.Panel.copy(alpha = 0.90f * osdA))
-                    .border(1.dp, C.Border, Ui.shape(14.dp))
-                    .padding(horizontal = 24.dp),
+                    .then(
+                        if (wide) Modifier.drawBehind {
+                            // без боковых границ — только тонкая линия сверху
+                            drawLine(C.Border, androidx.compose.ui.geometry.Offset(0f, 0f),
+                                androidx.compose.ui.geometry.Offset(size.width, 0f), 1.5f)
+                        } else Modifier.border(1.dp, C.Border, Ui.shape(14.dp))
+                    )
+                    .padding(horizontal = if (wide) 28.dp else 24.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -1696,7 +1679,7 @@ private fun StarIcon(color: Color, size: androidx.compose.ui.unit.Dp) {
 
 /** Стрелка «назад» (без шрифтовых глифов): линия + уголок. */
 @Composable
-private fun BackGlyph(color: Color, size: androidx.compose.ui.unit.Dp) {
+internal fun BackGlyph(color: Color, size: androidx.compose.ui.unit.Dp) {
     androidx.compose.foundation.Canvas(Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
