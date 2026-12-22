@@ -541,6 +541,31 @@ fun PlayerOverlay(
             }
             return
         }
+        // упор вправо: переходим на следующую передачу; если её ещё нет в архиве — в эфир
+        if (deltaMs > 0 && cur + deltaMs >= maxOff) {
+            seekJob?.cancel()
+            val cp = p
+            seekJob = scope.launch {
+                val next = model.nextProgram(channel.id, cp.start)
+                val nNow = System.currentTimeMillis()
+                val nTotal = next?.let { (it.end - it.start).coerceAtLeast(1000L) } ?: 0L
+                val nc = if (next != null && next.end <= nNow) archiveCands(next, next.start) else emptyList()
+                if (next == null || next.end > nNow || nc.isEmpty()) {
+                    // дальше архива нет — в эфир
+                    archPaused = false
+                    archiveProg = null
+                    seekOpen = false; osd = true; osdTick += 1
+                    load(channel, null)
+                    return@launch
+                }
+                archiveProg = next
+                archDur = nTotal
+                archPos = 0L; archPosAt = 0L; archRefAt = nNow
+                seekOpen = true; osd = true; osdTick += 1
+                openArchiveWindow(next, nc, 0L)
+            }
+            return
+        }
         val target = (cur + deltaMs).coerceIn(0L, maxOff.coerceAtMost((total - 1000L).coerceAtLeast(0L)))
         val absTarget = p.start + target
         seekJob?.cancel()
