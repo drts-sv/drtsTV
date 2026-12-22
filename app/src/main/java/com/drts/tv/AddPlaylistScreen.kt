@@ -129,13 +129,13 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
             Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth(0.94f).fillMaxHeight(0.92f)
-                .clip(RoundedCornerShape(18.dp))
+                .clip(Ui.shape(18.dp))
                 .background(
                     Brush.verticalGradient(
                         listOf(C.Panel2.copy(alpha = glassA), C.Panel.copy(alpha = glassA))
                     )
                 )
-                .border(1.dp, C.Border.copy(alpha = 0.9f - model.glassBlur * 0.03f), RoundedCornerShape(18.dp))
+                .border(1.dp, C.Border.copy(alpha = 0.9f - model.glassBlur * 0.03f), Ui.shape(18.dp))
                 .padding(horizontal = 24.dp, vertical = 16.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -212,7 +212,7 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                                 value = url,
                                 onValueChange = { url = it; localError = null },
                                 label = { Text("Ссылка на плейлист (m3u / m3u8)") },
-                                singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
+                                singleLine = true, colors = fieldColors, shape = Ui.shape(10.dp),
                                 modifier = Modifier.focusRequester(firstField).weight(1f)
                             )
                             Spacer(Modifier.width(10.dp))
@@ -231,17 +231,17 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                             OutlinedTextField(
                                 value = pre, onValueChange = { pre = it; syncUrlFromParts() },
                                 label = { Text("Префикс") }, singleLine = true, colors = fieldColors,
-                                shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(0.9f)
+                                shape = Ui.shape(10.dp), modifier = Modifier.weight(0.9f)
                             )
                             OutlinedTextField(
                                 value = dom, onValueChange = { dom = it; syncUrlFromParts() },
                                 label = { Text("Домен") }, singleLine = true, colors = fieldColors,
-                                shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1.2f)
+                                shape = Ui.shape(10.dp), modifier = Modifier.weight(1.2f)
                             )
                             OutlinedTextField(
                                 value = key, onValueChange = { key = it; syncUrlFromParts() },
                                 label = { Text("Ключ") }, singleLine = true, colors = fieldColors,
-                                shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1.2f)
+                                shape = Ui.shape(10.dp), modifier = Modifier.weight(1.2f)
                             )
                         }
                         val asm = assemble()
@@ -257,7 +257,7 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                             value = epg,
                             onValueChange = { epg = it },
                             label = { Text("EPG-адрес XMLTV (необязательно — по умолчанию epg.one)") },
-                            singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
+                            singleLine = true, colors = fieldColors, shape = Ui.shape(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -267,7 +267,7 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                             value = host,
                             onValueChange = { host = it; localError = null },
                             label = { Text("Сервер (http://host:port)") },
-                            singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
+                            singleLine = true, colors = fieldColors, shape = Ui.shape(10.dp),
                             modifier = Modifier.focusRequester(firstField).fillMaxWidth()
                         )
                         Spacer(Modifier.height(10.dp))
@@ -275,7 +275,7 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                             value = user,
                             onValueChange = { user = it },
                             label = { Text("Логин") },
-                            singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
+                            singleLine = true, colors = fieldColors, shape = Ui.shape(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(Modifier.height(10.dp))
@@ -285,7 +285,7 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                             label = { Text("Пароль") },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
-                            colors = fieldColors, shape = RoundedCornerShape(10.dp),
+                            colors = fieldColors, shape = Ui.shape(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -336,12 +336,12 @@ private fun RailCat(
         Modifier
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(Ui.shape(12.dp))
             .background(if (active) C.Panel2 else C.Panel.copy(alpha = 0.55f))
             .then(
                 when {
-                    focused -> Modifier.border(2.dp, C.Accent, RoundedCornerShape(12.dp))
-                    active -> Modifier.border(1.dp, C.Accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    focused -> Modifier.border(2.dp, C.Accent, Ui.shape(12.dp))
+                    active -> Modifier.border(1.dp, C.Accent.copy(alpha = 0.5f), Ui.shape(12.dp))
                     else -> Modifier
                 }
             )
@@ -378,7 +378,7 @@ private fun FocusButton(
     Box(
         Modifier
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(Ui.shape(10.dp))
             .background(
                 when {
                     !enabled -> C.Panel
@@ -387,7 +387,7 @@ private fun FocusButton(
                 }
             )
             .then(
-                if (focused) Modifier.border(2.dp, if (primary) Color.White else C.Accent, RoundedCornerShape(10.dp))
+                if (focused) Modifier.border(2.dp, if (primary) Color.White else C.Accent, Ui.shape(10.dp))
                 else Modifier
             )
             .onFocusChanged { focused = it.isFocused }

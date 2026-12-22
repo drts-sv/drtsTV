@@ -193,7 +193,7 @@ fun FilePickerScreen(onPick: (File) -> Unit, onCancel: () -> Unit, exts: List<St
                 Spacer(Modifier.height(14.dp))
                 Row(
                     Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(Ui.shape(10.dp))
                         .background(C.Accent)
                         .padding(horizontal = 22.dp, vertical = 12.dp)
                 ) {
@@ -212,9 +212,9 @@ fun FilePickerScreen(onPick: (File) -> Unit, onCancel: () -> Unit, exts: List<St
                             Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 3.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(Ui.shape(10.dp))
                                 .background(if (on) C.Panel2 else C.Panel)
-                                .then(if (on) Modifier.border(2.dp, C.Accent, RoundedCornerShape(10.dp)) else Modifier)
+                                .then(if (on) Modifier.border(2.dp, C.Accent, Ui.shape(10.dp)) else Modifier)
                                 .padding(horizontal = 16.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {

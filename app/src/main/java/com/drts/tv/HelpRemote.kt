@@ -110,8 +110,8 @@ fun RemoteHelpOverlay(osdA: Float = 1f, sel: Int = -1, binds: Map<String, String
             Modifier
                 .wrapContentSize(Alignment.BottomCenter)
                 .padding(horizontal = 24.dp)
-                .clip(RoundedCornerShape(14.dp)).background(C.Panel.copy(alpha = 0.90f * osdA))
-                .border(1.dp, C.Border, RoundedCornerShape(14.dp))
+                .clip(Ui.shape(14.dp)).background(C.Panel.copy(alpha = 0.90f * osdA))
+                .border(1.dp, C.Border, Ui.shape(14.dp))
                 .padding(horizontal = 26.dp, vertical = 18.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -142,9 +142,9 @@ fun RemoteHelpOverlay(osdA: Float = 1f, sel: Int = -1, binds: Map<String, String
 private fun HelpRowView(r: HelpRow, sel: Boolean) {
     Row(
         Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(Ui.shape(8.dp))
             .background(if (sel) C.Accent.copy(alpha = 0.20f) else Color.Transparent)
-            .then(if (sel) Modifier.border(1.dp, C.Accent, RoundedCornerShape(8.dp)) else Modifier)
+            .then(if (sel) Modifier.border(1.dp, C.Accent, Ui.shape(8.dp)) else Modifier)
             .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -153,7 +153,7 @@ private fun HelpRowView(r: HelpRow, sel: Boolean) {
             color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium,
             modifier = Modifier
                 .width(108.dp)
-                .clip(RoundedCornerShape(6.dp))
+                .clip(Ui.shape(6.dp))
                 .background(if (sel) C.Accent.copy(alpha = 0.35f) else C.Panel2)
                 .padding(horizontal = 8.dp, vertical = 3.dp)
         )
@@ -174,9 +174,9 @@ private fun MiTvRemote(hl: Set<String>) {
     Column(
         Modifier
             .width(112.dp)
-            .clip(RoundedCornerShape(28.dp))
+            .clip(Ui.shape(28.dp))
             .background(body)
-            .border(2.dp, C.Border, RoundedCornerShape(30.dp))
+            .border(2.dp, C.Border, Ui.shape(30.dp))
             .padding(vertical = 13.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -227,7 +227,7 @@ private fun MiTvRemote(hl: Set<String>) {
         Spacer(Modifier.height(10.dp))
         // вертикальная клавиша громкости
         Column(
-            Modifier.width(30.dp).clip(RoundedCornerShape(15.dp)).background(key),
+            Modifier.width(30.dp).clip(Ui.shape(15.dp)).background(key),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("+", color = C.Text2, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 5.dp))

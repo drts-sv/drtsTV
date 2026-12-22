@@ -13,9 +13,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.drts.tv.data.Net
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -74,6 +77,13 @@ val THEMES = listOf(
 )
 
 /** Токены оформления: палитра из THEMES, акцент меняется в настройках. */
+/** Скругление плашек и окон: переключатель «без скругления» в настройках (Оформление). */
+object Ui {
+    var square by mutableStateOf(false)
+    fun shape(dp: Dp): Shape = if (square) RoundedCornerShape(0.dp) else RoundedCornerShape(dp)
+    fun shape(percent: Int): Shape = if (square) RoundedCornerShape(0.dp) else RoundedCornerShape(percent)
+}
+
 object C {
     var Bg by mutableStateOf(Color(0xFF0B0D10)); private set
     var Bg2 by mutableStateOf(Color(0xFF12161B)); private set

@@ -452,9 +452,9 @@ fun GuideScreen(
                         if (infoProg != null && infoProg.end <= now) {
                             Spacer(Modifier.width(12.dp))
                             Box(
-                                Modifier.clip(RoundedCornerShape(99.dp))
+                                Modifier.clip(Ui.shape(99.dp))
                                     .background(C.Accent.copy(alpha = 0.18f))
-                                    .border(1.dp, C.Accent.copy(alpha = 0.45f), RoundedCornerShape(99.dp))
+                                    .border(1.dp, C.Accent.copy(alpha = 0.45f), Ui.shape(99.dp))
                                     .padding(horizontal = 10.dp, vertical = 3.dp)
                             ) {
                                 Text("АРХИВ · OK — смотреть", color = Color(0xFF7CC4FF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -531,7 +531,7 @@ fun GuideScreen(
                             Row(
                                 Modifier
                                     .fillMaxSize()
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(Ui.shape(6.dp))
                                     .background(if (selected) C.Panel2.copy(alpha = 0.72f) else Color(0x00000000))
                                     .padding(end = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -599,7 +599,7 @@ fun GuideScreen(
                             Modifier
                                 .weight(0.30f)
                                 .fillMaxHeight()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(Ui.shape(10.dp))
                                 .background(if (isSel) C.Panel2.copy(alpha = 0.72f) else Color(0x00000000))
                                 .padding(end = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -607,7 +607,7 @@ fun GuideScreen(
                             Box(
                                 Modifier
                                     .width(3.dp).fillMaxHeight().padding(vertical = 6.dp)
-                                    .clip(RoundedCornerShape(3.dp))
+                                    .clip(Ui.shape(3.dp))
                                     .background(if (isSel) C.Accent else Color.Transparent)
                             )
                             Spacer(Modifier.width(6.dp))
@@ -647,7 +647,7 @@ fun GuideScreen(
                         Box(
                             Modifier
                                 .weight(0.70f).fillMaxHeight()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(Ui.shape(10.dp))
                                 .onSizeChanged { viewportPx = it.width }
                         ) {
                             if (chSlots.isEmpty()) {
@@ -766,7 +766,7 @@ fun GuideScreen(
                         Box(
                             Modifier
                                 .offset { IntOffset(xPx.toInt() - 3, 4) }
-                                .size(7.dp).clip(RoundedCornerShape(4.dp))
+                                .size(7.dp).clip(Ui.shape(4.dp))
                                 .background(Color.White)
                         )
                     }
@@ -794,7 +794,7 @@ fun GuideScreen(
                     color = C.Text, fontSize = 40.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .padding(top = 16.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(Ui.shape(12.dp))
                         .background(C.Panel)
                         .padding(horizontal = 24.dp, vertical = 4.dp)
                 )

@@ -198,7 +198,7 @@ fun SyncOverlay(stage: String) {
         Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
             Column(
                 Modifier
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(Ui.shape(14.dp))
                     .background(C.Panel)
                     .padding(horizontal = 36.dp, vertical = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -215,9 +215,9 @@ fun SyncOverlay(stage: String) {
             Modifier
                 .padding(end = 22.dp, bottom = 18.dp)
                 .height(38.dp)
-                .clip(RoundedCornerShape(11.dp))
+                .clip(Ui.shape(11.dp))
                 .background(Color(0xFF15181C).copy(alpha = 0.43f))
-                .border(1.dp, Color.White.copy(alpha = 0.04f), RoundedCornerShape(11.dp)),
+                .border(1.dp, Color.White.copy(alpha = 0.04f), Ui.shape(11.dp)),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -267,9 +267,9 @@ fun EpgUpdateBadge(active: Boolean, percent: Int, archiveActive: Boolean) {
             Modifier
                 .padding(end = if (archiveActive) 68.dp else 22.dp, bottom = 18.dp)
                 .width(w).height(38.dp)
-                .clip(RoundedCornerShape(11.dp))
+                .clip(Ui.shape(11.dp))
                 .background(Color(0xFF15181C).copy(alpha = 0.43f))
-                .border(1.dp, Color.White.copy(alpha = 0.04f), RoundedCornerShape(11.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.04f), Ui.shape(11.dp))
         ) {
             androidx.compose.foundation.layout.Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -407,9 +407,9 @@ fun ProgramDetailDialog(prog: Program, channelName: String?, now: Long, scroll: 
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp, vertical = 20.dp)
                 .height(260.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(Ui.shape(14.dp))
                 .background(C.Panel.copy(alpha = 0.90f * osdA))
-                .border(1.dp, C.Border, RoundedCornerShape(14.dp))
+                .border(1.dp, C.Border, Ui.shape(14.dp))
                 .padding(horizontal = 24.dp, vertical = 16.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -474,9 +474,9 @@ fun ErrorPlaque(
 ) {
     Row(
         modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(Ui.shape(12.dp))
             .background(C.Panel.copy(alpha = 0.92f * alpha))
-            .border(1.dp, Color(0xFF7A2B2B), RoundedCornerShape(12.dp))
+            .border(1.dp, Color(0xFF7A2B2B), Ui.shape(12.dp))
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

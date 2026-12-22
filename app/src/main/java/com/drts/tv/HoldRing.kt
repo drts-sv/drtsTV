@@ -118,9 +118,9 @@ fun LongPressRingOverlay() {
                     color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .padding(top = 12.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(Ui.shape(12.dp))
                         .background(C.Panel.copy(alpha = 0.88f))
-                        .border(1.dp, C.Border, RoundedCornerShape(12.dp))
+                        .border(1.dp, C.Border, Ui.shape(12.dp))
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                 )
             }

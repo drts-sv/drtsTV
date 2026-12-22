@@ -100,7 +100,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
     )
     val rows: List<String> = when (section) {
         0 -> listOf("pl", "add", "epg", "period", "autostart", "editor", "check", "backup", "restore", "stats")
-        1 -> listOf("theme", "clock", "osd", "glass", "accent")
+        1 -> listOf("theme", "clock", "osd", "glass", "accent", "square")
         2 -> listOf("seek", "buf", "adapt", "frame")
         3 -> BIND_ACTIONS.map { "bind_" + it.key }
         4 -> listOf("ab_ver", "ab_author", "ab_gh", "ab_lic")
@@ -108,7 +108,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
     }
     // строки-параметры: OK делает параметр активным, ◄► меняют значение, OK сохраняет
     fun isParamRow(r: String): Boolean =
-        r.startsWith("bind_") || r in listOf("seek", "buf", "adapt", "period", "autostart", "osd", "glass", "frame", "accent", "theme", "pl", "epg")
+        r.startsWith("bind_") || r in listOf("seek", "buf", "adapt", "period", "autostart", "osd", "glass", "frame", "accent", "theme", "square", "pl", "epg")
 
     // ---------- проверка каналов: состояние живёт здесь, окно только рисует ----------
     val chScope = rememberCoroutineScope()
@@ -191,6 +191,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
             r == "theme" -> model.cycleTheme(dir)
             r == "frame" -> model.cycleFrame(dir)
             r == "accent" -> model.cycleAccent(dir)
+            r == "square" -> model.toggleSquare()
             r == "seek" -> model.cycleSeek(dir)
         }
     }
@@ -302,7 +303,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                 }
             }
             "clock" -> openWin("clock")
-            "osd", "frame", "accent" -> {}
+            "osd", "frame", "accent", "square" -> {}
             "ab_lic" -> openWin("lic")
             "help" -> showHelp = true
         }
@@ -464,7 +465,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
             Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth(0.94f).fillMaxHeight(0.92f)
-                .clip(RoundedCornerShape(18.dp))
+                .clip(Ui.shape(18.dp))
                 .background(
                     Brush.verticalGradient(
                         listOf(
@@ -473,7 +474,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                         )
                     )
                 )
-                .border(1.dp, C.Border.copy(alpha = 0.9f - model.glassBlur * 0.03f), RoundedCornerShape(18.dp))
+                .border(1.dp, C.Border.copy(alpha = 0.9f - model.glassBlur * 0.03f), Ui.shape(18.dp))
                 .padding(horizontal = 24.dp, vertical = 16.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -495,9 +496,9 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                             Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 8.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(Ui.shape(12.dp))
                                 .background(if (on) C.Panel2 else C.Panel)
-                                .then(if (railFocus) Modifier.border(2.dp, C.Accent, RoundedCornerShape(12.dp)) else Modifier)
+                                .then(if (railFocus) Modifier.border(2.dp, C.Accent, Ui.shape(12.dp)) else Modifier)
                                 .padding(horizontal = 18.dp, vertical = 11.dp)
                         ) {
                             Text(
@@ -687,6 +688,15 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                 active = !inRail && row == 4 && param,
                                 trailing = "◄ " + ACCENTS.getOrElse(model.accentIdx) { ACCENTS[0] }.name + " ►",
                             )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[5]),
+                                title = "Скругление плашек и окон",
+                                hint = "скруглённые углы или строгий прямоугольник — для всех плашек, меню и окон",
+                                focused = !inRail && row == 5,
+                                active = !inRail && row == 5 && param,
+                                trailing = "◄ " + (if (model.squarePanels) "без скругления" else "скруглённые") + " ►",
+                            )
                         }
                         2 -> {
                             GroupTitle("Воспроизведение")
@@ -864,12 +874,12 @@ private fun SettingCard(
 ) {
     Row(
         modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(Ui.shape(12.dp))
             .background(if (focused || active) C.Panel2 else C.Panel)
             .then(
                 when {
-                    active -> Modifier.border(2.dp, C.Accent, RoundedCornerShape(12.dp))
-                    focused -> Modifier.border(2.dp, C.Accent.copy(alpha = 0.40f), RoundedCornerShape(12.dp))
+                    active -> Modifier.border(2.dp, C.Accent, Ui.shape(12.dp))
+                    focused -> Modifier.border(2.dp, C.Accent.copy(alpha = 0.40f), Ui.shape(12.dp))
                     else -> Modifier
                 }
             )
@@ -902,12 +912,12 @@ private fun IconButtonCard(focused: Boolean, title: String, active: Boolean = fa
     Box(
         Modifier
             .size(50.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(Ui.shape(12.dp))
             .background(if (focused || active) C.Panel2 else C.Panel)
             .then(
                 when {
-                    active -> Modifier.border(2.dp, C.Accent, RoundedCornerShape(12.dp))
-                    focused -> Modifier.border(2.dp, C.Accent.copy(alpha = 0.40f), RoundedCornerShape(12.dp))
+                    active -> Modifier.border(2.dp, C.Accent, Ui.shape(12.dp))
+                    focused -> Modifier.border(2.dp, C.Accent.copy(alpha = 0.40f), Ui.shape(12.dp))
                     else -> Modifier
                 }
             ),
@@ -962,8 +972,8 @@ private fun PlaylistsWindow(model: AppModel, sel: Int, counts: Map<Long, Pair<In
             Modifier
                 .width(940.dp)
                 .heightIn(max = 660.dp)
-                .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
-                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                .clip(Ui.shape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, Ui.shape(16.dp))
                 .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Text("Плейлисты", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
@@ -1007,8 +1017,8 @@ private fun PlMenuWindow(pl: Playlist?, sel: Int, isActive: Boolean) {
         Column(
             Modifier
                 .width(760.dp)
-                .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
-                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                .clip(Ui.shape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, Ui.shape(16.dp))
                 .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Text(
@@ -1061,8 +1071,8 @@ private fun PlTagWindow(pl: Playlist?, onSave: (String) -> Unit, onCancel: () ->
         Column(
             Modifier
                 .width(760.dp)
-                .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
-                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                .clip(Ui.shape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, Ui.shape(16.dp))
                 .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Text("Тег плейлиста", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
@@ -1075,7 +1085,7 @@ private fun PlTagWindow(pl: Playlist?, onSave: (String) -> Unit, onCancel: () ->
             OutlinedTextField(
                 value = tag,
                 onValueChange = { tag = it.take(40) },
-                singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
+                singleLine = true, colors = fieldColors, shape = Ui.shape(10.dp),
                 placeholder = { Text("например: провайдер, архив") },
                 modifier = Modifier.onFocusChanged { gotFocus = it.isFocused }.focusRequester(focus).fillMaxWidth()
             )
@@ -1099,8 +1109,8 @@ private fun LicWindow() {
         Column(
             Modifier
                 .width(860.dp)
-                .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
-                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                .clip(Ui.shape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, Ui.shape(16.dp))
                 .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Text("Лицензии", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
@@ -1132,8 +1142,8 @@ private fun PlDelWindow(pl: Playlist?, sel: Int) {
         Column(
             Modifier
                 .width(760.dp)
-                .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
-                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                .clip(Ui.shape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, Ui.shape(16.dp))
                 .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Text("Удалить плейлист?", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
@@ -1170,8 +1180,8 @@ private fun EpgWindow(model: AppModel, sel: Int) {
             Modifier
                 .width(980.dp)
                 .heightIn(max = 660.dp)
-                .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
-                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                .clip(Ui.shape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, Ui.shape(16.dp))
                 .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Text("Источник телепрограммы", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
@@ -1205,8 +1215,8 @@ private fun ClockWindow(model: AppModel, sel: Int) {
         Column(
             Modifier
                 .width(860.dp)
-                .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
-                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                .clip(Ui.shape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, Ui.shape(16.dp))
                 .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Text("Часы на экране", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
@@ -1222,9 +1232,9 @@ private fun ClockWindow(model: AppModel, sel: Int) {
                     Modifier
                         .fillMaxWidth()
                         .padding(bottom = 8.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(Ui.shape(10.dp))
                         .background(if (on) C.Panel else Color.Transparent)
-                        .then(if (on) Modifier.border(2.dp, C.Accent, RoundedCornerShape(10.dp)) else Modifier)
+                        .then(if (on) Modifier.border(2.dp, C.Accent, Ui.shape(10.dp)) else Modifier)
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1254,7 +1264,7 @@ private fun ClockSample(mode: Int) {
     Box(
         Modifier
             .size(width = 168.dp, height = 54.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(Ui.shape(8.dp))
             .background(Color(0xFF2C3138)),
         contentAlignment = Alignment.Center
     ) {
@@ -1266,7 +1276,7 @@ private fun ClockSample(mode: Int) {
                 Text(
                     "13:36", color = col, fontSize = 20.sp, fontWeight = FontWeight.Medium,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(Ui.shape(6.dp))
                         .background(bg)
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 )
@@ -1306,8 +1316,8 @@ private fun EpgCustomWindow(model: AppModel, onClose: () -> Unit) {
         Column(
             Modifier
                 .width(900.dp)
-                .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
-                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                .clip(Ui.shape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, Ui.shape(16.dp))
                 .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Text("Свой источник телепрограммы", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
@@ -1316,7 +1326,7 @@ private fun EpgCustomWindow(model: AppModel, onClose: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = url, onValueChange = { url = it; err = null },
-                singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
+                singleLine = true, colors = fieldColors, shape = Ui.shape(10.dp),
                 placeholder = { Text("http://epg.one/epg2.xml") },
                 modifier = Modifier.onFocusChanged { gotFocus = it.isFocused }.focusRequester(focus).fillMaxWidth()
             )
@@ -1353,8 +1363,8 @@ private fun CheckWindow(
             Modifier
                 .width(1040.dp)
                 .heightIn(max = 680.dp)
-                .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
-                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                .clip(Ui.shape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, Ui.shape(16.dp))
                 .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Text("Проверка каналов", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
@@ -1369,7 +1379,7 @@ private fun CheckWindow(
                 color = C.Text2, fontSize = 13.sp
             )
             Spacer(Modifier.height(10.dp))
-            Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(C.Panel)) {
+            Box(Modifier.fillMaxWidth().height(6.dp).clip(Ui.shape(3.dp)).background(C.Panel)) {
                 val frac = if (total > 0) done.toFloat() / total else 0f
                 Box(Modifier.fillMaxWidth(frac.coerceIn(0f, 1f)).fillMaxHeight().background(C.Accent))
             }
@@ -1440,12 +1450,12 @@ internal fun WinRow(
         Modifier
             .fillMaxWidth()
             .padding(bottom = 6.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(Ui.shape(10.dp))
             .background(if (focused) C.Panel else Color.Transparent)
             .then(
                 when {
-                    focused && danger -> Modifier.border(2.dp, Color(0xFFFF6B6B), RoundedCornerShape(10.dp))
-                    focused -> Modifier.border(2.dp, C.Accent, RoundedCornerShape(10.dp))
+                    focused && danger -> Modifier.border(2.dp, Color(0xFFFF6B6B), Ui.shape(10.dp))
+                    focused -> Modifier.border(2.dp, C.Accent, Ui.shape(10.dp))
                     else -> Modifier
                 }
             )
@@ -1475,10 +1485,10 @@ internal fun WinRow(
 internal fun WinBtn(text: String, primary: Boolean = false, focused: Boolean) {
     Box(
         Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(Ui.shape(10.dp))
             .background(if (primary) C.Accent else C.Panel)
             .then(
-                if (focused) Modifier.border(2.dp, if (primary) Color.White else C.Accent, RoundedCornerShape(10.dp))
+                if (focused) Modifier.border(2.dp, if (primary) Color.White else C.Accent, Ui.shape(10.dp))
                 else Modifier
             )
             .padding(horizontal = 18.dp, vertical = 11.dp),
@@ -1497,11 +1507,11 @@ internal fun WinButton(
     var focused by remember { mutableStateOf(false) }
     Box(
         Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(Ui.shape(10.dp))
             .background(if (primary) C.Accent else C.Panel)
             // onFocusChanged должен идти ДО clickable: он смотрит на focus-target ниже по цепочке
             .onFocusChanged { focused = it.isFocused }
-            .then(if (focused) Modifier.border(2.dp, if (primary) Color.White else C.Accent, RoundedCornerShape(10.dp)) else Modifier)
+            .then(if (focused) Modifier.border(2.dp, if (primary) Color.White else C.Accent, Ui.shape(10.dp)) else Modifier)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

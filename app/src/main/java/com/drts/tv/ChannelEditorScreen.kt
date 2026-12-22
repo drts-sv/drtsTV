@@ -243,9 +243,9 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
                                 Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 3.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(Ui.shape(10.dp))
                                     .background(if (on) C.PanelHi else C.Panel)
-                                    .then(if (on) Modifier.border(2.dp, C.Accent, RoundedCornerShape(10.dp)) else Modifier)
+                                    .then(if (on) Modifier.border(2.dp, C.Accent, Ui.shape(10.dp)) else Modifier)
                                     .padding(horizontal = 14.dp, vertical = 9.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -289,9 +289,9 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
                                 Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 2.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(Ui.shape(8.dp))
                                     .background(if (on) C.PanelHi else C.Panel)
-                                    .then(if (on) Modifier.border(2.dp, C.Accent, RoundedCornerShape(8.dp)) else Modifier)
+                                    .then(if (on) Modifier.border(2.dp, C.Accent, Ui.shape(8.dp)) else Modifier)
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -334,8 +334,8 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
                 Column(
                     Modifier
                         .width(620.dp)
-                        .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
-                        .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                        .clip(Ui.shape(16.dp)).background(C.Panel2)
+                        .border(1.dp, C.Border, Ui.shape(16.dp))
                         .padding(horizontal = 24.dp, vertical = 16.dp)
                 ) {
                     Text(g?.name ?: "Группа", color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
@@ -361,8 +361,8 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
                 Column(
                     Modifier
                         .width(620.dp)
-                        .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
-                        .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                        .clip(Ui.shape(16.dp)).background(C.Panel2)
+                        .border(1.dp, C.Border, Ui.shape(16.dp))
                         .padding(horizontal = 24.dp, vertical = 16.dp)
                 ) {
                     Text(c?.name ?: "Канал", color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
@@ -415,8 +415,8 @@ private fun RenameGroupWindow(initial: String, onSave: (String) -> Unit, onCance
         Column(
             Modifier
                 .width(760.dp)
-                .clip(RoundedCornerShape(16.dp)).background(C.Panel2)
-                .border(1.dp, C.Border, RoundedCornerShape(16.dp))
+                .clip(Ui.shape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, Ui.shape(16.dp))
                 .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Text("Переименовать группу", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
@@ -424,7 +424,7 @@ private fun RenameGroupWindow(initial: String, onSave: (String) -> Unit, onCance
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it.take(60) },
-                singleLine = true, colors = fieldColors, shape = RoundedCornerShape(10.dp),
+                singleLine = true, colors = fieldColors, shape = Ui.shape(10.dp),
                 modifier = Modifier.onFocusChanged { gotFocus = it.isFocused }.focusRequester(focus).fillMaxWidth()
             )
             Spacer(Modifier.height(12.dp))

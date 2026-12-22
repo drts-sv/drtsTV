@@ -227,6 +227,12 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     /** Буфер воспроизведения, секунды (BUF_SECS). */
     var bufSec by mutableIntStateOf(prefs.getInt("buf_sec", 15).let { v -> if (v in BUF_SECS) v else 15 })
     /** Размытие/матовость стекла плашек, dp (GLASS_BLURS). */
+    val squarePanels: Boolean get() = Ui.square
+    fun toggleSquare() { setSquare(!Ui.square) }
+    fun setSquare(on: Boolean) {
+        Ui.square = on
+        prefs.edit().putBoolean("square_panels", on).apply()
+    }
     var glassBlur by mutableIntStateOf(prefs.getInt("glass_blur", 0).let { v -> if (v in GLASS_BLURS) v else 0 })
         private set
 
@@ -461,6 +467,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
 
     init {
         com.drts.tv.C.setAccent(ACCENTS[accentIdx].color)
+        Ui.square = prefs.getBoolean("square_panels", false)
         com.drts.tv.C.setTheme(THEMES[themeIdx])
         val s = prefs.getString("history", "") ?: ""
         if (s.isNotBlank()) histNames = s.split("\n").filter { it.isNotBlank() }.distinct().take(HIST_MAX)

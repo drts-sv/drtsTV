@@ -883,6 +883,10 @@ fun PlayerOverlay(
                         return@onPreviewKeyEvent true
                     }
                 }
+                // любое нажатие, кроме ▲, скрывает инфо-плашку канала
+                if (osd && ev.type == KeyEventType.KeyDown && code != KeyEvent.KEYCODE_DPAD_UP) {
+                    osd = false
+                }
                 // ---------- быстрый список: каналы / группы ----------
                 if (listOpen) {
                     // OK: только короткое — выбрать канал (или группу); длинных нажатий в списке нет
@@ -1111,7 +1115,7 @@ fun PlayerOverlay(
                         t,
                         color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Medium,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(Ui.shape(8.dp))
                             .background(Color.Black.copy(alpha = 0.78f))
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     )
@@ -1125,7 +1129,7 @@ fun PlayerOverlay(
                         t,
                         color = Color.White.copy(alpha = 0.92f), fontSize = 20.sp, fontWeight = FontWeight.Medium,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(Ui.shape(8.dp))
                             .background(Color.Black.copy(alpha = 0.42f))
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     )
@@ -1157,9 +1161,9 @@ fun PlayerOverlay(
                         fontSize = 18.sp,
                         modifier = Modifier
                             .width(46.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(Ui.shape(12.dp))
                             .background(if (helpSel == hn + 1) C.Accent else C.Panel)
-                            .border(1.dp, if (helpSel == hn + 1) C.Accent else C.Border, RoundedCornerShape(12.dp))
+                            .border(1.dp, if (helpSel == hn + 1) C.Accent else C.Border, Ui.shape(12.dp))
                             .padding(vertical = 10.dp),
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
@@ -1208,14 +1212,14 @@ fun PlayerOverlay(
                             val sel = i == cardsSel
                             Row(
                                 Modifier.width(460.dp).height(itemH - 8.dp)
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(Ui.shape(16.dp))
                                     .background(if (sel) C.Accent.copy(alpha = 0.94f) else C.Panel.copy(alpha = 0.72f * model.osdAlpha))
-                                    .border(1.dp, if (sel) Color.Transparent else C.Border, RoundedCornerShape(16.dp))
+                                    .border(1.dp, if (sel) Color.Transparent else C.Border, Ui.shape(16.dp))
                                     .padding(horizontal = 18.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
-                                    Modifier.size(56.dp).clip(RoundedCornerShape(10.dp))
+                                    Modifier.size(56.dp).clip(Ui.shape(10.dp))
                                         .background(Color.Black.copy(alpha = 0.28f)),
                                     contentAlignment = Alignment.Center
                                 ) { Logo(ch.logo, 46.dp) }
@@ -1250,9 +1254,9 @@ fun PlayerOverlay(
                                     val pct = favShare[ch.name] ?: 0
                                     Spacer(Modifier.width(8.dp))
                                     Box(
-                                        Modifier.size(40.dp).clip(RoundedCornerShape(50))
+                                        Modifier.size(40.dp).clip(Ui.shape(50))
                                             .background(if (sel) C.OnAccent.copy(alpha = 0.18f) else C.Accent.copy(alpha = 0.14f))
-                                            .border(1.5.dp, if (sel) C.OnAccent.copy(alpha = 0.55f) else C.Accent.copy(alpha = 0.6f), RoundedCornerShape(50)),
+                                            .border(1.5.dp, if (sel) C.OnAccent.copy(alpha = 0.55f) else C.Accent.copy(alpha = 0.6f), Ui.shape(50)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
@@ -1275,9 +1279,9 @@ fun PlayerOverlay(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Row(
                     Modifier
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(Ui.shape(14.dp))
                         .background(C.Panel.copy(alpha = 0.94f * model.osdAlpha))
-                        .border(1.dp, C.Border, RoundedCornerShape(14.dp))
+                        .border(1.dp, C.Border, Ui.shape(14.dp))
                         .padding(horizontal = 22.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1352,9 +1356,9 @@ fun PlayerOverlay(
                     Modifier
                         .padding(end = 22.dp, bottom = 18.dp)
                         .size(38.dp)
-                        .clip(RoundedCornerShape(11.dp))
+                        .clip(Ui.shape(11.dp))
                         .background(Color(0xFF101A26).copy(alpha = 0.43f * model.osdAlpha))
-                        .border(1.dp, Color(0xFF3EA6FF).copy(alpha = 0.25f), RoundedCornerShape(11.dp)),
+                        .border(1.dp, Color(0xFF3EA6FF).copy(alpha = 0.25f), Ui.shape(11.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     ArchiveIcon(20.dp, Color(0xFF7CC4FF))
@@ -1369,7 +1373,7 @@ fun PlayerOverlay(
                     color = C.Text, fontSize = 40.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .padding(top = 16.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(Ui.shape(12.dp))
                         .background(C.Panel.copy(alpha = model.osdAlpha))
                         .padding(horizontal = 24.dp, vertical = 4.dp)
                 )
@@ -1404,9 +1408,9 @@ private fun PlayerOsdPanel(
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp, vertical = 20.dp)
                     .height(112.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(Ui.shape(14.dp))
                     .background(C.Panel.copy(alpha = 0.90f * osdA))
-                    .border(1.dp, C.Border, RoundedCornerShape(14.dp))
+                    .border(1.dp, C.Border, Ui.shape(14.dp))
                     .padding(horizontal = 24.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1429,7 +1433,7 @@ private fun PlayerOsdPanel(
                                 "АРХИВ",
                                 color = C.OnAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
+                                    .clip(Ui.shape(4.dp))
                                     .background(C.Accent)
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
@@ -1452,7 +1456,7 @@ private fun PlayerOsdPanel(
                             val frac = (archPos.toFloat() / total.toFloat()).coerceIn(0f, 1f)
                             Spacer(Modifier.height(5.dp))
                             Box(
-                                Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(C.Border)
+                                Modifier.fillMaxWidth().height(4.dp).clip(Ui.shape(2.dp)).background(C.Border)
                             ) {
                                 Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent))
                             }
@@ -1466,7 +1470,7 @@ private fun PlayerOsdPanel(
                             val frac = ((now - p.start).toFloat() / (p.end - p.start).toFloat()).coerceIn(0f, 1f)
                             Spacer(Modifier.height(5.dp))
                             Box(
-                                Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(C.Border)
+                                Modifier.fillMaxWidth().height(4.dp).clip(Ui.shape(2.dp)).background(C.Border)
                             ) {
                                 Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent))
                             }
@@ -1538,9 +1542,9 @@ private fun SeekPanel(
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp, vertical = 20.dp)
                 .height(112.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(Ui.shape(14.dp))
                 .background(C.Panel.copy(alpha = 0.90f * osdA))
-                .border(1.dp, C.Border, RoundedCornerShape(14.dp))
+                .border(1.dp, C.Border, Ui.shape(14.dp))
                 .padding(horizontal = 24.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1563,14 +1567,14 @@ private fun SeekPanel(
                             "АРХИВ",
                             color = C.OnAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(Ui.shape(4.dp))
                                 .background(C.Accent)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(C.Border)) {
+                Box(Modifier.fillMaxWidth().height(6.dp).clip(Ui.shape(3.dp)).background(C.Border)) {
                     Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent))
                 }
                 Spacer(Modifier.height(6.dp))
@@ -1610,15 +1614,15 @@ private fun SeekPanel(
             Box(
                 Modifier
                     .size(56.dp)
-                    .clip(RoundedCornerShape(999.dp))
+                    .clip(Ui.shape(999.dp))
                     .background(if (playingNow) C.PanelHi else C.Accent)
-                    .border(2.dp, C.Accent, RoundedCornerShape(999.dp)),
+                    .border(2.dp, C.Accent, Ui.shape(999.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 if (playingNow) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Box(Modifier.width(5.dp).height(20.dp).clip(RoundedCornerShape(2.dp)).background(C.Accent))
-                        Box(Modifier.width(5.dp).height(20.dp).clip(RoundedCornerShape(2.dp)).background(C.Accent))
+                        Box(Modifier.width(5.dp).height(20.dp).clip(Ui.shape(2.dp)).background(C.Accent))
+                        Box(Modifier.width(5.dp).height(20.dp).clip(Ui.shape(2.dp)).background(C.Accent))
                     }
                 } else {
                     Text("▶", color = Color(0xFF06121F), fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -1746,9 +1750,9 @@ val descPanel: @Composable androidx.compose.foundation.layout.RowScope.() -> Uni
                         Modifier
                             .fillMaxHeight()
                             .width(440.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(Ui.shape(14.dp))
                             .background(C.Panel.copy(alpha = 0.92f * osdA))
-                            .border(1.dp, C.Border, RoundedCornerShape(14.dp))
+                            .border(1.dp, C.Border, Ui.shape(14.dp))
                             .verticalScroll(rememberScrollState())
                             .padding(22.dp)
                     ) {
@@ -1796,7 +1800,7 @@ val descPanel: @Composable androidx.compose.foundation.layout.RowScope.() -> Uni
                                 Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp, vertical = 2.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(Ui.shape(8.dp))
                                     .background(if (focused) C.Accent else Color.Transparent)
                                     .padding(horizontal = 14.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -1827,7 +1831,7 @@ val descPanel: @Composable androidx.compose.foundation.layout.RowScope.() -> Uni
                                 Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp, vertical = 2.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(Ui.shape(8.dp))
                                     .background(if (focused) C.Accent else Color.Transparent)
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -1858,7 +1862,7 @@ val descPanel: @Composable androidx.compose.foundation.layout.RowScope.() -> Uni
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Box(
                                                 Modifier.weight(1f).height(3.dp)
-                                                    .clip(RoundedCornerShape(2.dp))
+                                                    .clip(Ui.shape(2.dp))
                                                     .background(if (focused) C.OnAccent.copy(alpha = 0.35f) else C.PanelHi)
                                             ) {
                                                 Box(
@@ -1905,9 +1909,9 @@ private fun HelpChip(text: String, focused: Boolean) {
         fontSize = 16.sp,
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(Ui.shape(12.dp))
             .background(if (focused) C.Accent else C.Panel)
-            .border(1.dp, if (focused) C.Accent else C.Border, RoundedCornerShape(12.dp))
+            .border(1.dp, if (focused) C.Accent else C.Border, Ui.shape(12.dp))
             .padding(horizontal = 22.dp, vertical = 10.dp)
     )
 }

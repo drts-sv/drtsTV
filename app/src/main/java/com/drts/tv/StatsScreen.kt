@@ -131,11 +131,11 @@ fun StatsScreen(model: AppModel, onBack: () -> Unit) {
             Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth(0.94f).fillMaxHeight(0.92f)
-                .clip(RoundedCornerShape(18.dp))
+                .clip(Ui.shape(18.dp))
                 .background(
                     BrushHolder.glass(glassA)
                 )
-                .border(1.dp, C.Border.copy(alpha = 0.9f - model.glassBlur * 0.03f), RoundedCornerShape(18.dp))
+                .border(1.dp, C.Border.copy(alpha = 0.9f - model.glassBlur * 0.03f), Ui.shape(18.dp))
                 .padding(horizontal = 24.dp, vertical = 16.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -168,10 +168,10 @@ fun StatsScreen(model: AppModel, onBack: () -> Unit) {
                             Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 3.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(Ui.shape(10.dp))
                                 .background(if (on) C.Panel2 else Color.Transparent)
                                 .then(
-                                    if (on) Modifier.border(2.dp, C.Accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                    if (on) Modifier.border(2.dp, C.Accent.copy(alpha = 0.45f), Ui.shape(10.dp))
                                     else Modifier
                                 )
                                 .padding(horizontal = 18.dp, vertical = 8.dp),
