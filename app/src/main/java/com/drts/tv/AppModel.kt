@@ -917,6 +917,9 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     suspend fun nextProgram(channelId: Long, now: Long): Program? =
         withContext(Dispatchers.IO) { db.nextProgram(channelId, now) }
 
+    suspend fun prevProgram(channelId: Long, before: Long): Program? =
+        withContext(Dispatchers.IO) { db.prevProgram(channelId, before) }
+
     fun reloadAfterExternalChange() {
         scope.launch {
             playlists = withContext(Dispatchers.IO) { db.playlists() }

@@ -464,6 +464,18 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         }
     }
 
+    /** Предыдущая передача канала до времени before (переход в начало архива). */
+    fun prevProgram(channelId: Long, before: Long): Program? {
+        readableDatabase.rawQuery(
+            "SELECT channel_id, start_utc, end_utc, title, desc FROM programs " +
+                "WHERE channel_id=? AND start_utc<? ORDER BY start_utc DESC LIMIT 1",
+            arrayOf(channelId.toString(), before.toString())
+        ).use { c ->
+            if (!c.moveToNext()) return null
+            return Program(c.getLong(0), c.getLong(1), c.getLong(2), c.getString(3), c.getString(4))
+        }
+    }
+
     fun nextProgram(channelId: Long, now: Long): Program? {
         readableDatabase.rawQuery(
             "SELECT channel_id, start_utc, end_utc, title, desc FROM programs " +

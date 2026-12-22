@@ -160,6 +160,7 @@ internal class PlayerState(initial: PlayTarget) {
     var archDur by mutableLongStateOf(0L)
     var osdTick by mutableIntStateOf(0)
     var seekOpen by mutableStateOf(false)
+    var seekTick by mutableIntStateOf(0)
     var playingNow by mutableStateOf(true)
     var osd by mutableStateOf(true)
     var listOpen by mutableStateOf(false)
@@ -483,6 +484,7 @@ fun PlayerOverlay(
     /** Перемотка: в архиве — по позиции передачи, в эфире — вход в отложенный просмотр (архив с ~70 с назад). */
     fun seekBy(deltaMs: Long) {
         val nowMs = System.currentTimeMillis()
+        seekTick += 1
         // эфир: включаем «архив текущей передачи» (провайдер отдаёт архив не ближе ~60 с к эфиру)
         var p = archiveProg
         if (p == null) {
@@ -512,6 +514,31 @@ fun PlayerOverlay(
         if (p.end > nowMs && cur + deltaMs >= maxOff) {
             seekOpen = false
             load(channel, null)
+            return
+        }
+        // упор влево: переходим на предыдущую передачу канала и встаём в её конец
+        if (deltaMs < 0 && cur + deltaMs <= 0L) {
+            seekJob?.cancel()
+            val cp = p
+            seekJob = scope.launch {
+                val prev = model.prevProgram(channel.id, cp.start)
+                val pTotal = prev?.let { (it.end - it.start).coerceAtLeast(1000L) } ?: 0L
+                val off = (pTotal - 5000L).coerceAtLeast(0L)   // 5 с до конца предыдущей передачи
+                val pc = if (prev != null) archiveCands(prev, prev.start + off) else emptyList()
+                if (prev == null || prev.end > System.currentTimeMillis() || pc.isEmpty()) {
+                    // предыдущей передачи в архиве нет — остаёмся в начале текущей
+                    archPos = 0L; archPosAt = 0L; archRefAt = nowMs
+                    seekOpen = true; osd = true; osdTick += 1
+                    val c0 = archiveCands(cp, cp.start)
+                    if (c0.isNotEmpty()) openArchiveWindow(cp, c0, 0L)
+                    return@launch
+                }
+                archiveProg = prev
+                archDur = pTotal
+                archPos = off; archPosAt = off; archRefAt = System.currentTimeMillis()
+                seekOpen = true; osd = true; osdTick += 1
+                openArchiveWindow(prev, pc, off)
+            }
             return
         }
         val target = (cur + deltaMs).coerceIn(0L, maxOff.coerceAtMost((total - 1000L).coerceAtLeast(0L)))
@@ -549,6 +576,7 @@ fun PlayerOverlay(
             }
         }
         player.playWhenReady = !player.playWhenReady
+        seekTick += 1
         osdTick += 1
     }
 
@@ -686,6 +714,13 @@ fun PlayerOverlay(
             curProg = model.currentProgram(channel.id, now)
             nextProg = model.nextProgram(channel.id, now)
         }
+    }
+
+    // плашка перемотки сама скрывается, если 15 с ничего не нажимали
+    LaunchedEffect(seekOpen, seekTick) {
+        if (!seekOpen) return@LaunchedEffect
+        delay(15_000)
+        if (seekOpen) { seekOpen = false; osdTick += 1 }
     }
 
     // автоскрытие OSD
@@ -949,7 +984,7 @@ fun PlayerOverlay(
                 if (kname != null) {
                     // ▲ при открытой плашке информации — плашка перемотки (закреплено, держится до BACK)
                     if (kname == "up" && osd) {
-                        if (ev.type == KeyEventType.KeyDown) { seekOpen = true; osdTick += 1 }
+                        if (ev.type == KeyEventType.KeyDown) { seekOpen = true; seekTick += 1; osdTick += 1 }
                         return@onPreviewKeyEvent true
                     }
                     val sAct = model.bindFor(kname, false)
@@ -990,6 +1025,7 @@ fun PlayerOverlay(
                 // UP при открытой плашке информации (если ▲ переназначили) — всё равно плашка перемотки
                 if (code == KeyEvent.KEYCODE_DPAD_UP && osd) {
                     seekOpen = true
+                    seekTick += 1
                     return@onPreviewKeyEvent true
                 }
 
