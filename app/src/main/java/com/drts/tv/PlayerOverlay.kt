@@ -1385,6 +1385,26 @@ fun PlayerOverlay(
 
     }
 
+/** Общий стиль плашек плеера (канал и перемотка): ширина, отступы, фон, рамка или верхняя линия. */
+@Composable
+private fun Modifier.tvPanelBg(osdA: Float = 1f): Modifier {
+    val wide = Ui.wide
+    return this
+        .fillMaxWidth()
+        .padding(horizontal = if (wide) 0.dp else 24.dp, vertical = 20.dp)
+        .height(112.dp)
+        .clip(Ui.shape(14.dp))
+        .background(C.Panel.copy(alpha = 0.90f * osdA))
+        .then(
+            if (wide) Modifier.drawBehind {
+                // без боковых границ — только тонкая линия сверху
+                drawLine(C.Border, androidx.compose.ui.geometry.Offset(0f, 0f),
+                    androidx.compose.ui.geometry.Offset(size.width, 0f), 1.5f)
+            } else Modifier.border(1.dp, C.Border, Ui.shape(14.dp))
+        )
+        .padding(horizontal = if (wide) 28.dp else 24.dp)
+}
+
 @Composable
 private fun PlayerOsdPanel(
     channel: Channel,
@@ -1404,22 +1424,8 @@ private fun PlayerOsdPanel(
 ) {
     AnimatedVisibility(visible = show, enter = fadeIn(tween(240)), exit = fadeOut(tween(170))) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            val wide = Ui.wide
             Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = if (wide) 0.dp else 24.dp, vertical = 20.dp)
-                    .height(112.dp)
-                    .clip(Ui.shape(14.dp))
-                    .background(C.Panel.copy(alpha = 0.90f * osdA))
-                    .then(
-                        if (wide) Modifier.drawBehind {
-                            // без боковых границ — только тонкая линия сверху
-                            drawLine(C.Border, androidx.compose.ui.geometry.Offset(0f, 0f),
-                                androidx.compose.ui.geometry.Offset(size.width, 0f), 1.5f)
-                        } else Modifier.border(1.dp, C.Border, Ui.shape(14.dp))
-                    )
-                    .padding(horizontal = if (wide) 28.dp else 24.dp),
+                Modifier.tvPanelBg(osdA),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -1546,14 +1552,7 @@ private fun SeekPanel(
     // тот же размер и стиль, что у информационной плашки: высота 112 dp, радиус 14 dp, тот же отступ
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 20.dp)
-                .height(112.dp)
-                .clip(Ui.shape(14.dp))
-                .background(C.Panel.copy(alpha = 0.90f * osdA))
-                .border(1.dp, C.Border, Ui.shape(14.dp))
-                .padding(horizontal = 24.dp),
+            Modifier.tvPanelBg(osdA),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Logo(channel.logo, 56.dp)

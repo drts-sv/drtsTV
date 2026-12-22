@@ -55,6 +55,8 @@ fun bufRecommendation(cnt: Int, fails14: Int): Int {
     }
 }
 
+/** Вид плашек и окон (одна настройка): скругление → прямоугольные → во всю ширину. */
+val PANEL_MODES = listOf("Скруглённые", "Прямоугольные", "Во всю ширину")
 val FRAME_MODES = listOf("Вписать", "Растянуть", "Обрезать", "4:3 (вписать)", "4:3 (растянуть)")
 
 /** Действие, которое можно повесить на кнопку пульта (настройки → Управление). */
@@ -227,16 +229,25 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     /** Буфер воспроизведения, секунды (BUF_SECS). */
     var bufSec by mutableIntStateOf(prefs.getInt("buf_sec", 15).let { v -> if (v in BUF_SECS) v else 15 })
     /** Размытие/матовость стекла плашек, dp (GLASS_BLURS). */
-    val squarePanels: Boolean get() = Ui.square
-    val wideOsd: Boolean get() = Ui.wide
-    fun toggleWideOsd() {
-        Ui.wide = !Ui.wide
-        prefs.edit().putBoolean("osd_wide", Ui.wide).apply()
+    /** Вид плашек и окон: 0 — скруглённые, 1 — прямоугольные, 2 — прямоугольные во всю ширину. */
+    var panelMode by mutableIntStateOf(prefs.getInt("panel_mode", -1))
+        private set
+    fun cyclePanels(dir: Int) {
+        panelMode = (((if (panelMode < 0) loadPanelMode() else panelMode) + dir) % PANEL_MODES.size + PANEL_MODES.size) % PANEL_MODES.size
+        prefs.edit().putInt("panel_mode", panelMode).apply()
+        applyPanels()
     }
-    fun toggleSquare() { setSquare(!Ui.square) }
-    fun setSquare(on: Boolean) {
-        Ui.square = on
-        prefs.edit().putBoolean("square_panels", on).apply()
+    private fun loadPanelMode(): Int {
+        val pm = prefs.getInt("panel_mode", -1)
+        if (pm >= 0) return pm.coerceIn(0, PANEL_MODES.size - 1)
+        // миграция со старых ключей square_panels / osd_wide
+        return if (!prefs.getBoolean("square_panels", false)) 0 else if (prefs.getBoolean("osd_wide", false)) 2 else 1
+    }
+    fun applyPanels() {
+        val m = if (panelMode < 0) loadPanelMode() else panelMode
+        panelMode = m
+        Ui.square = m >= 1
+        Ui.wide = m >= 2
     }
     var glassBlur by mutableIntStateOf(prefs.getInt("glass_blur", 0).let { v -> if (v in GLASS_BLURS) v else 0 })
         private set
@@ -472,8 +483,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
 
     init {
         com.drts.tv.C.setAccent(ACCENTS[accentIdx].color)
-        Ui.square = prefs.getBoolean("square_panels", false)
-        Ui.wide = prefs.getBoolean("osd_wide", false)
+        applyPanels()
         com.drts.tv.C.setTheme(THEMES[themeIdx])
         val s = prefs.getString("history", "") ?: ""
         if (s.isNotBlank()) histNames = s.split("\n").filter { it.isNotBlank() }.distinct().take(HIST_MAX)
