@@ -39,7 +39,7 @@ object Sync {
             var epgError: String? = null
             if (epgUrl.isNotBlank()) {
                 try {
-                    programs = fetchEpg(ctx, epgUrl, pl.id, db, onStage)
+                    programs = fetchEpg(ctx, epgUrl, pl.id, db, onStage) ?: 0
                 } catch (e: Exception) {
                     epgError = e.message ?: e.javaClass.simpleName
                     android.util.Log.w("drtsTV", "epg error: ${e.javaClass.simpleName}: ${e.message}")
@@ -58,11 +58,18 @@ object Sync {
         playlistId: Long,
         db: Db,
         onStage: (String) -> Unit,
-    ): Int {
-        onStage("Телепрограмма: загрузка…")
+        lm: String? = null,
+        etag: String? = null,
+    ): Int? {
+        val check = !lm.isNullOrBlank() || !etag.isNullOrBlank()
+        onStage(if (check) "Телепрограмма: проверка обновления…" else "Телепрограмма: загрузка…")
         val tmp = java.io.File(ctx.cacheDir, "epg_download.tmp")
         try {
-            Net.open(epgUrl, 120000).use { ins -> tmp.outputStream().use { out -> ins.copyTo(out) } }
+            // Условный GET: 304 — файл на сервере не изменился, ничего не качаем и не трогаем БД.
+            var hm: String? = null
+            var he: String? = null
+            val ins = Net.openConditional(epgUrl, lm, etag, { m, e -> hm = m; he = e }, 120000) ?: return null
+            ins.use { s -> tmp.outputStream().use { out -> s.copyTo(out) } }
             val total = tmp.length()
             // Новая программа пишется в черновую таблицу: если разбор упадёт, старая останется целой.
             db.createProgramsStaging()
@@ -76,6 +83,12 @@ object Sync {
                 )
             }
             db.swapPrograms(playlistId)
+            // метки версии источника — для следующей условной проверки
+            if (hm != null || he != null) {
+                ctx.getSharedPreferences("tv", android.content.Context.MODE_PRIVATE).edit()
+                    .putString("epg_lm", hm).putString("epg_etag", he).putString("epg_lm_url", epgUrl)
+                    .apply()
+            }
             return r.programs
         } finally {
             tmp.delete()
@@ -83,14 +96,17 @@ object Sync {
     }
 
     /** Только телепрограмма (EPG) для уже загруженного плейлиста. */
-    fun syncEpg(ctx: android.content.Context, pl: Playlist, onStage: (String) -> Unit = {}): Int {
+    fun syncEpg(
+        ctx: android.content.Context, pl: Playlist,
+        lm: String? = null, etag: String? = null, onStage: (String) -> Unit = {},
+    ): Int? {
         val db = Db(ctx)
         try {
             Net.bindVpn(ctx)
             val epgUrl = pl.epgUrl.trim()
             if (epgUrl.isEmpty()) return 0
             // Сначала скачиваем файл целиком: старую программу не трогаем, пока новая не получена.
-            return fetchEpg(ctx, epgUrl, pl.id, db, onStage)
+            return fetchEpg(ctx, epgUrl, pl.id, db, onStage, lm, etag)
         } finally {
             db.close()
         }

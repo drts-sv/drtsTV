@@ -41,6 +41,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -215,11 +218,11 @@ fun Dots(color: Color = C.Accent, dot: Dp = 11.dp) {
 
 @Composable
 fun SyncOverlay(stage: String) {
-    // обновление плейлиста: сначала окно, через 2.5 с сворачивается в плашку с кольцом (как телепрограмма)
-    var collapsed by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { delay(2500); collapsed = true }
+    // обновление плейлиста: окно → сообщение с иконкой → кольцо в круглой маске (без подложки)
+    var phase by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) { delay(2500); phase = 1; delay(2500); phase = 2 }
     val pct = Regex("(\\d+)%").find(stage)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-    if (!collapsed) {
+    if (phase == 0) {
         Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
             Column(
                 Modifier
@@ -235,23 +238,33 @@ fun SyncOverlay(stage: String) {
         }
         return
     }
+    val t by androidx.compose.animation.core.animateFloatAsState(
+        if (phase == 1) 1f else 0f,
+        tween(420, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "sync_w"
+    )
+    val w = (36f + (320f - 36f) * t).dp
+    val textAlpha by androidx.compose.animation.core.animateFloatAsState(
+        if (phase == 1) 1f else 0f, tween(if (phase == 1) 220 else 120), label = "sync_a"
+    )
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
-        Row(
+        androidx.compose.foundation.layout.Row(
             Modifier
-                .padding(end = 22.dp, bottom = 18.dp)
-                .height(38.dp)
-                .clip(Ui.shape(11.dp))
-                .background(Color(0xFF15181C).copy(alpha = 0.43f))
-                .border(1.dp, Color.White.copy(alpha = 0.04f), Ui.shape(11.dp)),
+                .padding(end = 22.dp, bottom = 19.dp)
+                .width(w).height(36.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 stage.ifBlank { "Обновление плейлиста…" },
                 color = Color(0xFFF1F3F5).copy(alpha = 0.85f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = 1, softWrap = false,
-                modifier = Modifier.padding(start = 14.dp, end = 10.dp)
+                style = TextStyle(shadow = Shadow(Color.Black.copy(alpha = 0.8f), androidx.compose.ui.geometry.Offset(0f, 1f), 4f)),
+                modifier = Modifier.weight(1f).alpha(textAlpha).padding(start = 14.dp)
             )
-            Box(Modifier.width(38.dp).height(38.dp), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF15181C).copy(alpha = 0.50f)),
+                contentAlignment = Alignment.Center
+            ) {
                 EpgRing(progress = pct / 100f, pulsing = pct == 0, done = false)
                 RefreshGlyph(C.Accent.copy(alpha = 0.9f), 16.dp)
             }
@@ -261,7 +274,7 @@ fun SyncOverlay(stage: String) {
 
 @Composable
 fun EpgUpdateBadge(active: Boolean, percent: Int, archiveActive: Boolean) {
-    // 0 — скрыт, 1 — надпись, 2 — иконка с кольцом, 3 — готово (галка)
+    // 0 — скрыт, 1 — сообщение с иконкой, 2 — только кольцо в круглой маске, 3 — готово (галка)
     var phase by remember { mutableStateOf(0) }
     var wasActive by remember { mutableStateOf(false) }
     LaunchedEffect(active) {
@@ -283,34 +296,35 @@ fun EpgUpdateBadge(active: Boolean, percent: Int, archiveActive: Boolean) {
         tween(420, easing = androidx.compose.animation.core.FastOutSlowInEasing),
         label = "epg_w"
     )
-    val w = (38f + (300f - 38f) * t).dp
+    val w = (36f + (300f - 36f) * t).dp
     val textAlpha by androidx.compose.animation.core.animateFloatAsState(
         if (phase == 1) 1f else 0f, tween(if (phase == 1) 220 else 120), label = "epg_a"
     )
+    // без прямоугольной подложки: текст с тенью, иконка — в круглой маске чуть больше кольца (30 dp → 36 dp)
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
-        Box(
+        androidx.compose.foundation.layout.Row(
             Modifier
-                .padding(end = if (archiveActive) 68.dp else 22.dp, bottom = 18.dp)
-                .width(w).height(38.dp)
-                .clip(Ui.shape(11.dp))
-                .background(Color(0xFF15181C).copy(alpha = 0.43f))
-                .border(1.dp, Color.White.copy(alpha = 0.04f), Ui.shape(11.dp))
+                .padding(end = if (archiveActive) 68.dp else 22.dp, bottom = 19.dp)
+                .width(w).height(36.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            androidx.compose.foundation.layout.Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "Обновление телепрограммы…",
-                    color = Color(0xFFF1F3F5).copy(alpha = 0.85f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, softWrap = false,
-                    modifier = Modifier.weight(1f).alpha(textAlpha).padding(start = 14.dp)
+            Text(
+                "Обновление телепрограммы…",
+                color = Color(0xFFF1F3F5).copy(alpha = 0.85f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, softWrap = false,
+                style = TextStyle(shadow = Shadow(Color.Black.copy(alpha = 0.8f), androidx.compose.ui.geometry.Offset(0f, 1f), 4f)),
+                modifier = Modifier.weight(1f).alpha(textAlpha).padding(start = 14.dp)
+            )
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF15181C).copy(alpha = 0.50f)),
+                contentAlignment = Alignment.Center
+            ) {
+                EpgRing(
+                    progress = if (phase == 3) 1f else (percent / 100f),
+                    pulsing = phase == 2 && percent == 0,
+                    done = phase == 3,
                 )
-                Box(Modifier.width(38.dp).height(38.dp), contentAlignment = Alignment.Center) {
-                    EpgRing(
-                        progress = if (phase == 3) 1f else (percent / 100f),
-                        pulsing = phase == 2 && percent == 0,
-                        done = phase == 3,
-                    )
-                    EpgIcon(done = phase == 3, breathing = phase == 2 && percent == 0)
-                }
+                EpgIcon(done = phase == 3, breathing = phase == 2 && percent == 0)
             }
         }
     }

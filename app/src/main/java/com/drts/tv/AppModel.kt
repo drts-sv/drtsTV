@@ -579,7 +579,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
                     val age = System.currentTimeMillis() - prefs.getLong("epg_updated_at", 0L)
                     if ((per > 0 && age > per * 3600_000L) || applied != epgSource) {
                         prefs.edit().putString("epg_applied", epgSource).apply()
-                        refreshEpg()
+                        refreshEpg(auto = true)
                     }
                 }
             }
@@ -805,17 +805,26 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         }
     }
 
-    /** Обновить только телепрограмму (EPG), с полупрозрачной анимацией на экране. */
-    fun refreshEpg() {
+    /**
+     * Обновить только телепрограмму (EPG).
+     * [auto] — плановая проверка по таймеру: шлём If-Modified-Since/If-None-Match и, если источник
+     * не изменился (304), ничего не скачиваем и не перестраиваем БД.
+     */
+    fun refreshEpg(auto: Boolean = false) {
         if (epgUpdating) return
         val pl = active ?: return
         scope.launch {
             epgUpdating = true
-            epgStage = "Телепрограмма: загрузка…"
+            epgStage = if (auto) "Телепрограмма: проверка обновления…" else "Телепрограмма: загрузка…"
             epgPercent = 0
             try {
+                val url = epgUrlFor(pl)
+                val lm0 = prefs.getString("epg_lm", null)
+                val et0 = prefs.getString("epg_etag", null)
+                val cond = auto && prefs.getString("epg_lm_url", "") == url &&
+                    !(lm0.isNullOrBlank() && et0.isNullOrBlank())
                 val n = withContext(Dispatchers.IO) {
-                    Sync.syncEpg(app, pl.copy(epgUrl = epgUrlFor(pl))) { st ->
+                    Sync.syncEpg(app, pl.copy(epgUrl = url), if (cond) lm0 else null, if (cond) et0 else null) { st ->
                         scope.launch(Dispatchers.Main) {
                             epgStage = st
                             Regex("(\\d+)%").find(st)?.let { epgPercent = it.groupValues[1].toInt().coerceIn(0, 100) }
@@ -825,8 +834,12 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
                 val nowUp = System.currentTimeMillis()
                 prefs.edit().putLong("epg_updated_at", nowUp).apply()
                 epgUpdatedAt = nowUp
-                epgVersion += 1
-                android.util.Log.i("drtsTV", "epg refresh ok: programs=$n")
+                if (n == null) {
+                    android.util.Log.i("drtsTV", "epg: источник не изменился (304) — загрузка пропущена")
+                } else {
+                    epgVersion += 1
+                    android.util.Log.i("drtsTV", "epg refresh ok: programs=$n")
+                }
             } catch (e: Exception) {
                 android.util.Log.w("drtsTV", "epg refresh failed: ${e.javaClass.simpleName}: ${e.message}")
                 syncError = "Телепрограмма: ${e.message ?: e.javaClass.simpleName}"

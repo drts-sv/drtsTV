@@ -75,19 +75,59 @@ object Net {
                 conn.disconnect()
                 error("HTTP $code")
             }
-            var ins: InputStream = conn.inputStream
-            val enc = conn.getHeaderField("Content-Encoding")
-            if (enc != null && enc.contains("gzip", ignoreCase = true)) {
-                ins = GZIPInputStream(ins)
-            } else {
-                ins = java.io.BufferedInputStream(ins)
-                ins.mark(2)
-                val b0 = ins.read()
-                val b1 = ins.read()
-                ins.reset()
-                if (b0 == 0x1f && b1 == 0x8b) ins = GZIPInputStream(ins)
+            return streamOf(conn)
+        }
+    }
+
+    private fun streamOf(conn: HttpURLConnection): InputStream {
+        var ins: InputStream = conn.inputStream
+        val enc = conn.getHeaderField("Content-Encoding")
+        if (enc != null && enc.contains("gzip", ignoreCase = true)) {
+            ins = GZIPInputStream(ins)
+        } else {
+            ins = java.io.BufferedInputStream(ins)
+            ins.mark(2)
+            val b0 = ins.read()
+            val b1 = ins.read()
+            ins.reset()
+            if (b0 == 0x1f && b1 == 0x8b) ins = GZIPInputStream(ins)
+        }
+        return ins
+    }
+
+    /**
+     * GET с условными заголовками If-Modified-Since / If-None-Match (для EPG и других больших файлов).
+     * 304 → null (источник не изменился, скачивать не надо); 200 → поток.
+     * Last-Modified/ETag ответа отдаются в meta — их надо сохранить для следующей проверки.
+     */
+    fun openConditional(
+        urlStr: String, lm: String?, etag: String?,
+        meta: ((String?, String?) -> Unit)? = null, timeoutMs: Int = 30000,
+    ): InputStream? {
+        var current = urlStr.trim()
+        var redirects = 0
+        while (true) {
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                connectTimeout = minOf(timeoutMs, 20000)
+                readTimeout = timeoutMs
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", UA)
+                setRequestProperty("Accept", "*/*")
+                if (!lm.isNullOrBlank()) setRequestProperty("If-Modified-Since", lm)
+                if (!etag.isNullOrBlank()) setRequestProperty("If-None-Match", etag)
             }
-            return ins
+            val code = conn.responseCode
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank() || ++redirects > 5) error("Слишком много редиректов")
+                current = if (loc.startsWith("http")) loc else URL(URL(current), loc).toString()
+                continue
+            }
+            if (code == 304) { conn.disconnect(); return null }
+            if (code !in 200..299) { conn.disconnect(); error("HTTP $code") }
+            meta?.invoke(conn.getHeaderField("Last-Modified"), conn.getHeaderField("ETag"))
+            return streamOf(conn)
         }
     }
 
