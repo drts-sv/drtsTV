@@ -64,11 +64,12 @@ data class BindAction(val key: String, val label: String, val hint: String, val 
 
 /** Переназначаемые действия плеера. def — привязка по умолчанию: "ключ" или "ключ:long". */
 val BIND_ACTIONS = listOf(
-    BindAction("chlist", "Список каналов", "панель каналов и групп", "right"),
+    BindAction("chlist", "Список каналов", "панель каналов и групп", "left"),
     BindAction("guide", "Гид передач", "сетка телепрограммы", "left:long"),
+    BindAction("ok", "Инфо канала", "плашка канала · двойное нажатие — настройки", "ok"),
+    BindAction("detail", "Описание передачи", "подробная карточка программы", "ok:long"),
     BindAction("historyUp", "История каналов ▲", "предыдущий канал из истории", "up"),
     BindAction("historyDown", "История каналов ▼", "следующий канал из истории", "down"),
-    BindAction("info", "Инфо-панель", "показать плашку канала", "info"),
     BindAction("favorites", "Избранное", "формируется на основе ваших просмотров (до 10 каналов)", "right:long"),
 )
 
@@ -83,9 +84,17 @@ val BIND_OPTIONS: List<Pair<String, String>> = listOf(
     "up:long" to "▲ Вверх (долгое)",
     "down" to "▼ Вниз",
     "down:long" to "▼ Вниз (долгое)",
-    "menu" to "☰ Меню",
-    "guide" to "GUIDE",
-    "info" to "i Инфо",
+    "ok" to "OK",
+    "ok:long" to "OK (долгое)",
+)
+
+/** Пресеты схемы пульта (справка и «Настройки → Управление»). */
+data class RemotePreset(val key: String, val name: String, val digits: Boolean)
+val REMOTE_PRESETS = listOf(
+    RemotePreset("mi", "Mi TV / Mi Box", false),
+    RemotePreset("mi_num", "Xiaomi с цифрами", true),
+    RemotePreset("gtv", "Google TV (Chromecast)", false),
+    RemotePreset("gtv_num", "Google TV с цифрами", true),
 )
 
 /** Варианты часов на экране воспроизведения. */
@@ -140,6 +149,25 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     val db = Db(app)
     private val prefs = app.getSharedPreferences("tv", Context.MODE_PRIVATE)
 
+    /** Чтение long из prefs без падения на ClassCastException: после восстановления
+     *  бэкапа число могло лечь как Int (JSON не различает int/long). */
+    private fun pLong(k: String, d: Long): Long = when (val v = prefs.all[k]) {
+        is Long -> v
+        is Int -> v.toLong()
+        is Float -> v.toLong()
+        is String -> v.toLongOrNull() ?: d
+        else -> d
+    }
+
+    /** Чтение float из prefs тем же безопасным способом. */
+    private fun pFloat(k: String, d: Float): Float = when (val v = prefs.all[k]) {
+        is Float -> v
+        is Int -> v.toFloat()
+        is Long -> v.toFloat()
+        is String -> v.toFloatOrNull() ?: d
+        else -> d
+    }
+
     var playlists by mutableStateOf<List<Playlist>>(emptyList()); private set
     var active by mutableStateOf<Playlist?>(null); private set
     var groups by mutableStateOf<List<Group>>(emptyList()); private set
@@ -177,7 +205,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     /** Свой адрес XMLTV (для epgSource == "custom"). */
     var epgCustom by mutableStateOf(prefs.getString("epg_custom", "") ?: ""); private set
     /** Когда телепрограмма обновлялась в последний раз (0 — ни разу). */
-    var epgUpdatedAt by mutableStateOf(prefs.getLong("epg_updated_at", 0L)); private set
+    var epgUpdatedAt by mutableStateOf(pLong("epg_updated_at", 0L)); private set
 
     fun chooseEpgSource(key: String) {
         epgSource = key
@@ -213,7 +241,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     }
 
     /** Прозрачность фона плашек OSD (1 — как сейчас, меньше — прозрачнее). */
-    var osdAlpha by mutableFloatStateOf(prefs.getFloat("osd_alpha", 1f)); private set
+    var osdAlpha by mutableFloatStateOf(pFloat("osd_alpha", 1f)); private set
     fun applyOsdAlpha(v: Float) {
         osdAlpha = v.coerceIn(0.3f, 1f)
         prefs.edit().putFloat("osd_alpha", osdAlpha).apply()
@@ -348,6 +376,13 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
 
     /** Формат кадра плеера (см. FRAME_MODES). */
     var frameMode by mutableIntStateOf(prefs.getInt("frame_mode", 0).coerceIn(0, FRAME_MODES.size - 1)); private set
+    /** Схема пульта: 0 — Mi TV, 1 — Xiaomi с цифрами, 2 — Google TV, 3 — Google TV с цифрами. */
+    var remotePreset by mutableIntStateOf(prefs.getInt("remote_preset", 0).coerceIn(0, REMOTE_PRESETS.size - 1)); private set
+    fun cycleRemote(dir: Int) {
+        remotePreset = ((remotePreset + dir) % REMOTE_PRESETS.size + REMOTE_PRESETS.size) % REMOTE_PRESETS.size
+        prefs.edit().putInt("remote_preset", remotePreset).apply()
+    }
+
     fun cycleFrame(dir: Int) {
         frameMode = ((frameMode + dir) % FRAME_MODES.size + FRAME_MODES.size) % FRAME_MODES.size
         prefs.edit().putInt("frame_mode", frameMode).apply()
@@ -364,7 +399,18 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
             if (prefs.getString("bind_chlist", null) == "left") e.putString("bind_chlist", "right")
             e.apply()
         }
-        BIND_ACTIONS.forEach { a -> m[a.key] = prefs.getString("bind_${a.key}", a.def) ?: a.def }
+        // миграция v4: по умолчанию список каналов — ◄ (было ►), избранное — долгое ►
+        if (!prefs.getBoolean("binds_v4", false)) {
+            val e = prefs.edit().putBoolean("binds_v4", true)
+            if (prefs.getString("bind_chlist", null) == "right") e.putString("bind_chlist", "left")
+            if (prefs.getString("bind_favorites", null) == null) e.putString("bind_favorites", "right:long")
+            e.apply()
+        }
+        BIND_ACTIONS.forEach { a ->
+            val v = prefs.getString("bind_${a.key}", a.def) ?: a.def
+            // кнопок MENU / GUIDE / INFO на пульте нет — старые привязки к ним сбрасываем
+            m[a.key] = if (BIND_OPTIONS.any { it.first == v }) v else a.def
+        }
         prefs.edit().remove("bind_search").apply()   // удалённая опция поиска фильма
         return m
     }
@@ -464,7 +510,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
 
     /** Автозапуск последнего просмотренного канала при старте приложения. */
     var autoStartLast by mutableStateOf(prefs.getBoolean("autostart", true)); private set
-    var lastChannelId by mutableStateOf(prefs.getLong("last_channel", 0L)); private set
+    var lastChannelId by mutableStateOf(pLong("last_channel", 0L)); private set
     val lastChannelName: String get() = prefs.getString("last_channel_name", "") ?: ""
     fun toggleAutoStart() { autoStartLast = !autoStartLast; prefs.edit().putBoolean("autostart", autoStartLast).apply() }
     var lastChannel by mutableStateOf<Channel?>(null); private set
@@ -561,22 +607,28 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
                 }
             }
             playlists = pls
-            val lastId = prefs.getLong("last_playlist", -1L)
+            val lastId = pLong("last_playlist", -1L)
             val pl = pls.firstOrNull { it.id == lastId } ?: pls.firstOrNull()
             if (pl != null) {
                 if (pl.updatedAt == 0L) sync(pl) else {
                     loadPlaylist(pl)
                     lastChannel = withContext(Dispatchers.IO) {
                         // после обновления плейлиста id каналов меняются — ищем ещё и по имени
-                        val lcId = prefs.getLong("last_channel", 0L)
+                        val lcId = pLong("last_channel", 0L)
                         val lcName = prefs.getString("last_channel_name", "") ?: ""
                         db.channelByName(pl.id, lcName)
                             ?: db.channelById(lcId)?.takeIf { it.playlistId == pl.id }
                     }
+                    // разово склеиваем дубли-обрывки телепрограммы в уже загруженной базе
+                    if (!prefs.getBoolean("epg_merged1", false)) {
+                        val n = withContext(Dispatchers.IO) { runCatching { db.mergeAdjacentPrograms() }.getOrDefault(0) }
+                        prefs.edit().putBoolean("epg_merged1", true).apply()
+                        android.util.Log.i("drtsTV", "epg merge: склеено записей=$n")
+                    }
                     // автообновление телепрограммы по периоду из настроек (0 — вручную)
                     val per = epgPeriodHours
                     val applied = prefs.getString("epg_applied", "")
-                    val age = System.currentTimeMillis() - prefs.getLong("epg_updated_at", 0L)
+                    val age = System.currentTimeMillis() - pLong("epg_updated_at", 0L)
                     if ((per > 0 && age > per * 3600_000L) || applied != epgSource) {
                         prefs.edit().putString("epg_applied", epgSource).apply()
                         refreshEpg(auto = true)
@@ -692,6 +744,18 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
                     else -> pjson.put(k, v.toString())
                 }
             }
+            // типы отдельно: JSON не различает int / long / float
+            val tjson = org.json.JSONObject()
+            prefs.all.forEach { (k, v) ->
+                tjson.put(k, when (v) {
+                    is Boolean -> "B"
+                    is Int -> "I"
+                    is Long -> "L"
+                    is Float -> "F"
+                    else -> "S"
+                })
+            }
+            root.put("preftypes", tjson)
             root.put("prefs", pjson)
             root.put("playlists", db.playlistsJson())
             val views = org.json.JSONArray()
@@ -719,26 +783,40 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
             val pj = root.optJSONObject("prefs")
             if (pj != null) {
                 val ed = prefs.edit()
+                val tj = root.optJSONObject("preftypes")   // типы из нового бэкапа (старые — без него)
                 pj.keys().forEach { k ->
                     val raw = pj.opt(k)
-                    when (raw) {
-                        is Boolean -> ed.putBoolean(k, raw)
-                        is Int -> ed.putInt(k, raw)
-                        is Long -> ed.putLong(k, raw)
-                        is Double -> {
-                            // JSON не различает float/int — дробные пишем как float
-                            if (raw == Math.floor(raw) && Math.abs(raw) < 2e9) ed.putInt(k, raw.toInt())
-                            else ed.putFloat(k, raw.toFloat())
-                        }
-                        else -> {
-                            val str = raw?.toString() ?: return@forEach
-                            val b = str.toBooleanStrictOrNull(); val l = str.toLongOrNull(); val f = str.toFloatOrNull()
-                            when {
-                                b != null -> ed.putBoolean(k, b)
-                                l != null && l in Int.MIN_VALUE..Int.MAX_VALUE && str.none { it == '.' || it == 'e' } -> ed.putInt(k, l.toInt())
-                                l != null -> ed.putLong(k, l)
-                                f != null -> ed.putFloat(k, f)
-                                else -> ed.putString(k, str)
+                    val hint = tj?.optString(k).orEmpty()
+                    fun toLong(): Long = when (raw) {
+                        is Number -> raw.toLong()
+                        is String -> raw.toLongOrNull() ?: 0L
+                        else -> 0L
+                    }
+                    when (hint) {
+                        "B" -> ed.putBoolean(k, raw as? Boolean ?: (raw?.toString() ?: "false").toBoolean())
+                        "I" -> ed.putInt(k, toLong().toInt())
+                        "L" -> ed.putLong(k, toLong())
+                        "F" -> ed.putFloat(k, (raw as? Number)?.toFloat() ?: raw?.toString()?.toFloatOrNull() ?: 0f)
+                        "S" -> ed.putString(k, raw?.toString() ?: "")
+                        else -> when (raw) {
+                            is Boolean -> ed.putBoolean(k, raw)
+                            is Int -> ed.putInt(k, raw)
+                            is Long -> ed.putLong(k, raw)
+                            is Double -> {
+                                // JSON не различает float/int — дробные пишем как float
+                                if (raw == Math.floor(raw) && Math.abs(raw) < 2e9) ed.putInt(k, raw.toInt())
+                                else ed.putFloat(k, raw.toFloat())
+                            }
+                            else -> {
+                                val str = raw?.toString() ?: return@forEach
+                                val b = str.toBooleanStrictOrNull(); val l = str.toLongOrNull(); val f = str.toFloatOrNull()
+                                when {
+                                    b != null -> ed.putBoolean(k, b)
+                                    l != null && l in Int.MIN_VALUE..Int.MAX_VALUE && str.none { it == '.' || it == 'e' } -> ed.putInt(k, l.toInt())
+                                    l != null -> ed.putLong(k, l)
+                                    f != null -> ed.putFloat(k, f)
+                                    else -> ed.putString(k, str)
+                                }
                             }
                         }
                     }
@@ -946,6 +1024,10 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         if (ids.isEmpty()) return emptyMap()
         return withContext(Dispatchers.IO) { db.programsFor(ids, from, to) }
     }
+
+    /** Передачи одного канала в окне [from, to) — для вертикального списка в гиде. */
+    suspend fun loadChannelPrograms(channelId: Long, from: Long, to: Long): List<Program> =
+        withContext(Dispatchers.IO) { db.programsFor(listOf(channelId), from, to)[channelId] ?: emptyList() }
 
     suspend fun currentProgram(channelId: Long, now: Long): Program? =
         withContext(Dispatchers.IO) { db.currentProgram(channelId, now) }

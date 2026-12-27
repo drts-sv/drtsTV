@@ -3,6 +3,8 @@ package com.drts.tv
 import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,19 +16,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.layout.offset
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -43,15 +37,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.foundation.focusable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,9 +55,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class Area { LIST, GRID }
+/** GROUPS — категории слева, LIST — каналы, GRID — передачи выбранного канала. */
+private enum class Area { GROUPS, LIST, GRID }
 
-/** Срез программы по окну сетки. */
+/** Передача, обрезанная по выбранным суткам. */
 private data class Slot(val prog: Program, val start: Long, val end: Long)
 
 private fun slotsFor(progs: List<Program>?, windowStart: Long, windowEnd: Long): List<Slot> {
@@ -78,6 +72,13 @@ private fun slotsFor(progs: List<Program>?, windowStart: Long, windowEnd: Long):
     return out
 }
 
+private data class GroupOption(val title: String, val value: Long?)
+
+/**
+ * Телегид в три колонки: категории → каналы → передачи на сутки.
+ * ► — вправо (группы → каналы → передачи), ◄ — влево обратно.
+ * Удержание ◄ / ► — сутки назад (до 3 дней) / к сегодня. OK — смотреть, удержание OK — описание.
+ */
 @Composable
 fun GuideScreen(
     model: AppModel,
@@ -87,105 +88,8 @@ fun GuideScreen(
     val focus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-
-    var groupOpen by remember { mutableStateOf(false) }
-    var groupSel by remember { mutableIntStateOf(0) }
-    var area by remember { mutableStateOf(Area.LIST) }
-    var selCh by remember { mutableIntStateOf(0) }
-    var selProg by remember { mutableIntStateOf(0) }
-    var programs by remember { mutableStateOf<Map<Long, List<Program>>>(emptyMap()) }
-    var digitBuf by remember { mutableStateOf("") }
-    var digitJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var detail by remember { mutableStateOf<Program?>(null) }
-    val detailScroll = rememberScrollState()
-    val detailStep = with(LocalDensity.current) { 140.dp.toPx() }
-    LaunchedEffect(detail) { if (detail != null) detailScroll.scrollTo(0) }
-    var centerAt by remember { mutableStateOf(0L) }
-    var centerLongFired by remember { mutableStateOf(false) }
-    var detailFresh by remember { mutableStateOf(false) }
-    var guideReady by remember { mutableStateOf(false) }
-    var okSwallow by remember { mutableStateOf(false) }
-    var holdJob by remember { mutableStateOf<Job?>(null) }
-
-    val now by produceState(System.currentTimeMillis()) {
-        while (true) {
-            delay(15_000)
-            value = System.currentTimeMillis()
-        }
-    }
-    val density = LocalDensity.current
-    val minuteDp = 3.0f
-    val windowStart = hourFloor(now) - 3_600_000
-    val windowEnd = windowStart + 5 * 3_600_000L
-    var viewportPx by remember { mutableIntStateOf(0) }
-    var scrollPx by remember { mutableIntStateOf(0) }
-    val contentWidthDp = ((windowEnd - windowStart) / 60000f) * minuteDp
-
-    val channels = model.channels
-    val sel = channels.getOrNull(selCh.coerceIn(0, (channels.size - 1).coerceAtLeast(0)))
-
-    LaunchedEffect(channels, windowStart, model.epgVersion) {
-        // при смене группы список каналов обновляется сразу; точки — только при первой загрузке
-        programs = model.loadPrograms(windowStart, windowEnd)
-        guideReady = true
-    }
-    // Программа, которая идёт сейчас на играющем канале — остаётся на подложке,
-    // даже если в списке выделен другой канал / другая группа.
-    var playProg by remember { mutableStateOf<Program?>(null) }
-    LaunchedEffect(now, model.lastChannelId, model.epgVersion) {
-        val id = model.lastChannelId
-        playProg = if (id > 0) model.currentProgram(id, now) else null
-    }
-    LaunchedEffect(channels.size) {
-        if (selCh > channels.lastIndex) selCh = channels.lastIndex.coerceAtLeast(0)
-        selProg = 0
-    }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-
-    // Короткий BACK: закрывает окна и сам гид — возврат на экран воспроизведения.
-    // Долгий BACK завершает приложение (MainActivity).
-    DisposableEffect(Unit) {
-        val token = BackHub.push {
-            when {
-                detail != null -> detail = null
-                groupOpen -> groupOpen = false
-                area == Area.GRID -> area = Area.LIST
-                else -> onClose()
-            }
-        }
-        onDispose { BackHub.remove(token) }
-    }
-
-    // автопрокрутка к выбранному каналу, когда он вне видимой области
-    LaunchedEffect(selCh) {
-        val info = listState.layoutInfo.visibleItemsInfo
-        if (info.isEmpty()) return@LaunchedEffect
-        val first = info.first().index
-        val last = info.last().index
-        if (selCh < first + 1 || selCh > last - 1) {
-            listState.animateScrollToItem((selCh - 1).coerceAtLeast(0))
-        }
-    }
-
-    val selSlots = remember(programs, sel?.id, windowStart, windowEnd) {
-        slotsFor(sel?.id?.let { programs[it] }, windowStart, windowEnd)
-    }
-
-    fun xFor(ms: Long): Float = ((ms - windowStart) / 60000f) * minuteDp * density.density
-    fun followSelection() {
-        val slot = selSlots.getOrNull(selProg) ?: return
-        val l = xFor(slot.start)
-        val r = xFor(slot.end)
-        val margin = 30f * density.density
-        val maxScroll = (contentWidthDp * density.density - viewportPx).coerceAtLeast(0f)
-        var s = scrollPx.toFloat()
-        if (l - margin < s) s = l - margin
-        if (r + margin > s + viewportPx) s = r + margin - viewportPx
-        scrollPx = s.coerceIn(0f, maxScroll).toInt()
-    }
-    LaunchedEffect(selCh, selProg, area, selSlots) {
-        if (area == Area.GRID) followSelection()
-    }
+    val progState = rememberLazyListState()
+    val groupScroll = rememberLazyListState()
 
     val groupOptions = remember(model.groups, model.playlists, model.groupId) {
         buildList<GroupOption> {
@@ -194,28 +98,104 @@ fun GuideScreen(
             model.groups.forEach { add(GroupOption(it.name, it.id)) }
         }
     }
-    LaunchedEffect(groupOpen) {
-        if (groupOpen) {
-            groupSel = groupOptions.indexOfFirst { it.value == model.groupId }.coerceAtLeast(0)
+
+    var area by remember { mutableStateOf(Area.GRID) }
+    var groupSel by remember {
+        mutableIntStateOf(groupOptions.indexOfFirst { it.value == model.groupId }.coerceAtLeast(0))
+    }
+    var selCh by remember { mutableIntStateOf(-1) }
+    var selProg by remember { mutableIntStateOf(0) }
+    var programs by remember { mutableStateOf<List<Program>>(emptyList()) }
+    var digitBuf by remember { mutableStateOf("") }
+    var digitJob by remember { mutableStateOf<Job?>(null) }
+    var detail by remember { mutableStateOf<Program?>(null) }
+    val detailScroll = rememberScrollState()
+    val detailStep = with(LocalDensity.current) { 140.dp.toPx() }
+    LaunchedEffect(detail) { if (detail != null) detailScroll.scrollTo(0) }
+    var centerLongFired by remember { mutableStateOf(false) }
+    var detailFresh by remember { mutableStateOf(false) }
+    var guideReady by remember { mutableStateOf(false) }
+    var holdJob by remember { mutableStateOf<Job?>(null) }
+
+    val now by produceState(System.currentTimeMillis()) {
+        while (true) {
+            delay(15_000)
+            value = System.currentTimeMillis()
         }
     }
-    val groupScroll = rememberLazyListState()
-    LaunchedEffect(groupSel, groupOpen) {
-        if (groupOpen) groupScroll.animateScrollToItem(groupSel.coerceIn(0, (groupOptions.lastIndex).coerceAtLeast(0)))
+    // окно списка передач: 3 суток назад (архив) … 2 суток вперёд
+    val windowStart = dayStart(now) - 3 * 86_400_000L
+    val windowEnd = dayStart(now) + 2 * 86_400_000L
+    val refTime = now
+
+    val channels = model.channels
+    val sel = channels.getOrNull(selCh.coerceIn(0, (channels.size - 1).coerceAtLeast(0)))
+
+    // старт: один раз выделяем текущий канал (когда список уже загружен)
+    var chInit by remember { mutableStateOf(false) }
+    LaunchedEffect(channels.size) {
+        if (!chInit && channels.isNotEmpty()) {
+            chInit = true
+            val i = channels.indexOfFirst { it.id == model.lastChannelId }
+            selCh = if (i >= 0) i else 0
+        }
     }
-    // при переходе по группам список каналов обновляется сразу (без ожидания OK)
-    LaunchedEffect(groupOpen, groupSel) {
-        if (!groupOpen) return@LaunchedEffect
+
+    LaunchedEffect(sel?.id, windowStart, model.epgVersion) {
+        val chId = sel?.id ?: return@LaunchedEffect
+        programs = emptyList()
+        programs = model.loadChannelPrograms(chId, windowStart, windowEnd)
+        guideReady = true
+    }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+
+    DisposableEffect(Unit) {
+        val token = BackHub.push {
+            when {
+                detail != null -> detail = null
+                else -> onClose()
+            }
+        }
+        onDispose { BackHub.remove(token) }
+    }
+
+    val selSlots = remember(programs, windowStart, windowEnd) {
+        slotsFor(programs, windowStart, windowEnd)
+    }
+
+    fun gridIndexForNow(): Int {
+        val w = refTime
+        val i = selSlots.indexOfFirst { w in it.start until it.end }
+        return if (i >= 0) i else selSlots.indexOfFirst { it.end > w }.let { if (it >= 0) it else 0 }
+    }
+
+    // прокрутка списка каналов вслед за выделением
+    LaunchedEffect(selCh) {
+        if (selCh >= 0 && channels.isNotEmpty()) listState.animateScrollToItem((selCh - 2).coerceAtLeast(0))
+    }
+    LaunchedEffect(groupSel, groupOptions.size) {
+        groupScroll.animateScrollToItem(groupSel.coerceIn(0, groupOptions.lastIndex.coerceAtLeast(0)))
+    }
+    // при смене суток / канала / после загрузки — встаём на передачу «по времени суток»
+    LaunchedEffect(windowStart, programs, sel?.id) {
+        selProg = if (selSlots.isEmpty()) 0 else gridIndexForNow().coerceIn(0, selSlots.lastIndex)
+        guideReady = true
+    }
+    // прокрутка передач вслед за выделением (дальний прыжок — сразу, без долгой анимации)
+    LaunchedEffect(selProg, area, selSlots.size, sel?.id) {
+        if (area == Area.GRID && selSlots.isNotEmpty()) {
+            val target = (selProg - 2).coerceAtLeast(0).coerceAtMost(selSlots.lastIndex)
+            if (kotlin.math.abs(target - progState.firstVisibleItemIndex) > 20) progState.scrollToItem(target)
+            else progState.animateScrollToItem(target)
+        }
+    }
+
+    LaunchedEffect(groupSel) {
         val v = groupOptions.getOrNull(groupSel)?.value ?: return@LaunchedEffect
-        val lc = model.lastChannel
-        val lcName = lc?.name
         val chs = model.setGroupChannels(v)
-        val byId = chs.indexOfFirst { it.id == lc?.id }
-        val byName = if (byId >= 0) byId else chs.indexOfFirst { it.name == lcName }
-        selCh = if (byName >= 0) byName else 0
+        val idx = chs.indexOfFirst { it.id == model.lastChannelId }.let { if (it >= 0) it else 0 }
+        selCh = idx
         selProg = 0
-        area = Area.LIST
-        listState.scrollToItem((selCh - 1).coerceAtLeast(0))
     }
 
     fun selectChannel(idx: Int) {
@@ -243,22 +223,17 @@ fun GuideScreen(
         }
     }
 
-    fun gridIndexForNow(): Int {
-        val w = System.currentTimeMillis()
-        val i = selSlots.indexOfFirst { w in it.start until it.end }
-        return if (i >= 0) i else selSlots.indexOfFirst { it.end > w }.let { if (it >= 0) it else 0 }
-    }
-
     Box(
         Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(C.Bg.copy(alpha = 0.80f), C.Bg2.copy(alpha = 0.84f))))
+            .background(Brush.verticalGradient(listOf(C.Bg.copy(alpha = 0.96f), C.Bg2.copy(alpha = 0.96f))))
             .focusRequester(focus)
             .focusable()
             .onPreviewKeyEvent { ev ->
                 val code = ev.nativeKeyEvent.keyCode
                 val isOk = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_BUTTON_A
-                // ---------- описание программы по длинному OK ----------
+
+                // ---------- описание передачи по длинному OK ----------
                 if (detail != null) {
                     if (ev.type == KeyEventType.KeyDown) {
                         when (code) {
@@ -271,23 +246,19 @@ fun GuideScreen(
                     }
                     return@onPreviewKeyEvent true
                 }
-                // OK, которым выбрали группу: его KeyUp не должен запускать воспроизведение канала
-                if (isOk && okSwallow) {
-                    if (ev.type != KeyEventType.KeyDown) okSwallow = false
-                    return@onPreviewKeyEvent true
-                }
-                if (isOk && !groupOpen && (area == Area.GRID || area == Area.LIST)) {
+                // ---------- OK: воспроизведение / описание (только в каналах и передачах) ----------
+                if (isOk && area != Area.GROUPS) {
                     val rc = ev.nativeKeyEvent.repeatCount
                     if (ev.type == KeyEventType.KeyDown) {
                         if (rc == 0) {
-                            // не полагаемся на автоповторы пульта: таймер от первого нажатия
                             centerLongFired = false
                             holdJob?.cancel()
                             holdJob = scope.launch {
                                 delay(900)
                                 if (!centerLongFired) {
                                     centerLongFired = true
-                                    (if (area == Area.GRID) selSlots.getOrNull(selProg)?.prog else selSlots.firstOrNull { now in it.start until it.end }?.prog)
+                                    (if (area == Area.GRID) selSlots.getOrNull(selProg)?.prog
+                                        else selSlots.firstOrNull { refTime in it.start until it.end }?.prog)
                                         ?.let { detail = it; detailFresh = true }
                                 }
                             }
@@ -298,9 +269,9 @@ fun GuideScreen(
                         val held = centerLongFired
                         centerLongFired = false
                         if (held) {
-                            // карточка уже открыта удержанием; если программы нет — открыть сейчас
                             if (detail == null) {
-                                (if (area == Area.GRID) selSlots.getOrNull(selProg)?.prog else selSlots.firstOrNull { now in it.start until it.end }?.prog)
+                                (if (area == Area.GRID) selSlots.getOrNull(selProg)?.prog
+                                    else selSlots.firstOrNull { refTime in it.start until it.end }?.prog)
                                     ?.let { detail = it; detailFresh = true }
                             }
                         } else if (area == Area.GRID) {
@@ -322,22 +293,31 @@ fun GuideScreen(
                         return@onPreviewKeyEvent true
                     }
                 }
-                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-
-                // ---------- панель групп ----------
-                if (groupOpen) {
-                    when (code) {
-                        KeyEvent.KEYCODE_DPAD_UP -> { groupSel = (groupSel - 1).coerceAtLeast(0); true }
-                        KeyEvent.KEYCODE_DPAD_DOWN -> { groupSel = (groupSel + 1).coerceAtMost(groupOptions.lastIndex); true }
-                        KeyEvent.KEYCODE_DPAD_RIGHT -> { groupOpen = false; true }
-                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
-                            okSwallow = true
-                            groupOpen = false
-                            true
+                // ---------- ◄ ►: навигация между колонками ----------
+                // важно: повторные (repeatCount>0) KeyDown от удержанной кнопки игнорируем —
+                // иначе гид, открытый долгим ◄, сразу «уезжает» из передач в каналы
+                if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent true
+                    if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                    if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+                        area = when (area) {
+                            Area.GRID -> Area.LIST
+                            Area.LIST -> Area.GROUPS
+                            Area.GROUPS -> Area.GROUPS
                         }
-                        else -> false
-                    }.let { return@onPreviewKeyEvent it }
+                    } else {
+                        area = when (area) {
+                            Area.GROUPS -> Area.LIST
+                            Area.LIST -> {
+                                if (selSlots.isNotEmpty()) selProg = gridIndexForNow()
+                                Area.GRID
+                            }
+                            Area.GRID -> Area.GRID
+                        }
+                    }
+                    return@onPreviewKeyEvent true
                 }
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
 
                 // ---------- цифры: прыжок по номеру канала ----------
                 if (code in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9) {
@@ -346,23 +326,27 @@ fun GuideScreen(
                 }
                 when (code) {
                     KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> {
-                        selectChannel(selCh + 1); area = Area.LIST; return@onPreviewKeyEvent true
+                        selectChannel(selCh + 1); return@onPreviewKeyEvent true
                     }
                     KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> {
-                        selectChannel(selCh - 1); area = Area.LIST; return@onPreviewKeyEvent true
+                        selectChannel(selCh - 1); return@onPreviewKeyEvent true
                     }
                 }
 
                 when (area) {
+                    Area.GROUPS -> when (code) {
+                        KeyEvent.KEYCODE_DPAD_UP -> { groupSel = (groupSel - 1).coerceAtLeast(0); true }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> { groupSel = (groupSel + 1).coerceAtMost(groupOptions.lastIndex); true }
+                        KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            area = Area.LIST; true
+                        }
+                        KeyEvent.KEYCODE_MENU -> { area = Area.LIST; true }
+                        else -> false
+                    }
                     Area.LIST -> when (code) {
                         KeyEvent.KEYCODE_DPAD_UP -> { selectChannel(selCh - 1); true }
                         KeyEvent.KEYCODE_DPAD_DOWN -> { selectChannel(selCh + 1); true }
-                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                            if (selSlots.isNotEmpty()) { selProg = gridIndexForNow(); area = Area.GRID }
-                            true
-                        }
-                        KeyEvent.KEYCODE_DPAD_LEFT -> { groupOpen = true; true }
-                        KeyEvent.KEYCODE_MENU -> { groupOpen = true; true }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> { area = Area.GRID; true }
                         KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_M -> {
                             sel?.let { model.toggleFavorite(it) }
                             true
@@ -370,30 +354,27 @@ fun GuideScreen(
                         else -> false
                     }
                     Area.GRID -> when (code) {
-                        KeyEvent.KEYCODE_DPAD_LEFT -> {
-                            if (selProg <= 0) area = Area.LIST else selProg--
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            if (selSlots.isNotEmpty()) selProg = (selProg - 1).coerceIn(0, selSlots.lastIndex)
                             true
                         }
-                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                            if (selProg < selSlots.lastIndex) selProg++
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            if (selSlots.isNotEmpty()) selProg = (selProg + 1).coerceIn(0, selSlots.lastIndex)
                             true
                         }
-                        KeyEvent.KEYCODE_DPAD_UP -> { selectChannel(selCh - 1); true }
-                        KeyEvent.KEYCODE_DPAD_DOWN -> { selectChannel(selCh + 1); true }
                         else -> false
                     }
                 }
             }
     ) {
-        Row(Modifier.fillMaxSize()) {
-            Column(Modifier.weight(1f).fillMaxHeight()) {
+        Column(Modifier.fillMaxSize()) {
             // ---------- шапка ----------
             Row(
-                Modifier.fillMaxWidth().height(46.dp).padding(start = 20.dp, end = 26.dp),
+                Modifier.fillMaxWidth().height(48.dp).padding(start = 20.dp, end = 22.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("drtsTV", color = C.Accent, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-                Spacer(Modifier.width(18.dp))
+                Spacer(Modifier.width(16.dp))
                 val groupLabel = when (model.groupId) {
                     null -> "Все каналы"
                     -1L -> "★ Избранное"
@@ -401,123 +382,20 @@ fun GuideScreen(
                 }
                 Text(groupLabel, color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.width(10.dp))
-                Text("${channels.size} кан.", color = C.Text2, fontSize = 14.sp)
+                Text("${channels.size} кан.", color = C.Text2, fontSize = 13.sp)
                 Spacer(Modifier.weight(1f))
-                Text(fmtTime(now), color = C.Text2, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                Text(fmtTime(now), color = C.Text2, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             }
 
-            // ---------- предпросмотр выделенной передачи ----------
-            val pvSlot = selSlots.firstOrNull { now in it.start until it.end }
-            val pvProg: Program? = if (area == Area.GRID) selSlots.getOrNull(selProg)?.prog else pvSlot?.prog
-            val infoProg: Program? = pvProg ?: playProg
-            val infoChName: String = if (pvProg != null) (sel?.name ?: "") else (model.lastChannel?.name ?: sel?.name ?: "")
-            val pvLeft: String = infoProg?.let { p ->
-                when {
-                    now in p.start until p.end -> {
-                        val m = ((p.end - now) / 60_000L).toInt()
-                        if (m < 1) "завершается" else "$m мин"
-                    }
-                    p.start > now -> "через ${((p.start - now) / 60_000L).toInt().coerceAtLeast(1)} мин"
-                    else -> "завершена"
-                }
-            } ?: ""
-            Row(
-                Modifier.fillMaxWidth().padding(start = 20.dp, end = 26.dp).height(148.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                // крупный логотип канала и название
-                Column(
-                    Modifier.width(264.dp).fillMaxHeight(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Logo(sel?.logo.orEmpty(), 56.dp)
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        sel?.name ?: "",
-                        color = C.Text, fontSize = 19.sp, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
-                    )
-                }
-                Spacer(Modifier.width(22.dp))
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            infoProg?.title?.ifBlank { "Без названия" } ?: infoChName.ifBlank { "Нет программы" },
-                            color = C.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (infoProg != null && infoProg.end <= now) {
-                            Spacer(Modifier.width(12.dp))
-                            Box(
-                                Modifier.clip(Ui.shape(99.dp))
-                                    .background(C.Accent.copy(alpha = 0.18f))
-                                    .border(1.dp, C.Accent.copy(alpha = 0.45f), Ui.shape(99.dp))
-                                    .padding(horizontal = 10.dp, vertical = 3.dp)
-                            ) {
-                                Text("АРХИВ · OK — смотреть", color = Color(0xFF7CC4FF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(7.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (infoProg != null) {
-                            Text(fmtTimeRange(infoProg.start, infoProg.end), color = Color(0xFFD5DDE6), fontSize = 15.sp)
-                            Spacer(Modifier.width(10.dp))
-                            Box(Modifier.width(42.dp).height(2.dp).background(Color.White.copy(alpha = 0.32f)))
-                            Spacer(Modifier.width(10.dp))
-                            Text(pvLeft, color = Color(0xFFD5DDE6), fontSize = 15.sp)
-                        }
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            listOfNotNull(infoChName.ifBlank { null }, sel?.num?.let { "· $it" }).joinToString(" "),
-                            color = C.Text2, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-                        )
-                        if (sel?.favorite == true) {
-                            Spacer(Modifier.width(8.dp))
-                            Text("★", color = Color(0xFFFFD166), fontSize = 15.sp)
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    val pvDesc = infoProg?.desc.orEmpty().replace('\n', ' ')
-                    Text(
-                        pvDesc.ifBlank { "Описание передачи недоступно" },
-                        color = Color(0xFFB9C4CF), fontSize = 14.sp, lineHeight = 19.sp,
-                        maxLines = 3, overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-
-            // ---------- линейка времени ----------
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(30.dp)) {
-                if (groupOpen) Spacer(Modifier.weight(0.22f))
-                Box(Modifier.weight(0.30f), contentAlignment = Alignment.CenterStart) {
-                    Text("${fmtDate(now)}, ${fmtTime(now)}", color = Color(0xFFDCE4EC), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Box(Modifier.weight(0.70f).fillMaxHeight().clipToBounds()) {
-                    Row(Modifier.offset { IntOffset(-scrollPx, 0) }) {
-                        for (i in 0..5) {
-                            Box(Modifier.width((60f * minuteDp).dp)) {
-                                Text(fmtTime(windowStart + i * 3_600_000L), color = C.Text2, fontSize = 14.sp)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ---------- сетка (+ список групп слева, когда он открыт) ----------
-            Row(Modifier.fillMaxWidth().weight(1f)) {
-            if (groupOpen) {
+            Row(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 10.dp)) {
+                // ---------- категории (группы) ----------
                 LazyColumn(
                     state = groupScroll,
-                    modifier = Modifier.weight(0.22f).fillMaxHeight().padding(start = 12.dp, top = 4.dp)
+                    modifier = Modifier.weight(0.18f).fillMaxHeight().padding(end = 6.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
                     itemsIndexed(groupOptions) { i, opt ->
-                        val selected = i == groupSel
+                        val focused = area == Area.GROUPS && i == groupSel
                         val activeGroup = opt.value?.let { it == model.groupId } ?: (model.groupId == null)
                         val cnt: Int? = when (val v = opt.value) {
                             null -> model.groupStats.total
@@ -525,263 +403,269 @@ fun GuideScreen(
                             else -> model.groupStats.perGroup[v]
                         }
                         Row(
-                            Modifier.fillMaxWidth().height(26.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 1.dp)
+                                .clip(Ui.shape(9.dp))
+                                .background(
+                                    when {
+                                        focused -> C.Panel2.copy(alpha = 0.85f)
+                                        else -> Color.Transparent
+                                    }
+                                )
+                                .height(36.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                Modifier
-                                    .fillMaxSize()
-                                    .clip(Ui.shape(6.dp))
-                                    .background(if (selected) C.Panel2.copy(alpha = 0.72f) else Color(0x00000000))
-                                    .padding(end = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    Modifier
-                                        .width(3.dp).fillMaxHeight()
-                                        .background(if (selected) C.Accent else Color.Transparent)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    opt.title,
-                                    color = if (selected) C.Text else if (activeGroup) C.Accent else C.Text,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (selected || activeGroup) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (cnt != null && cnt > 0) {
-                                    Spacer(Modifier.width(6.dp))
+                            Box(
+                                Modifier.width(3.dp).fillMaxHeight()
+                                    .background(if (focused) C.Accent else Color.Transparent)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                opt.title,
+                                color = if (activeGroup) C.Accent else if (focused) C.Text else C.Text2,
+                                fontSize = 13.sp,
+                                fontWeight = if (activeGroup || focused) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (cnt != null && cnt > 0) {
+                                Spacer(Modifier.width(4.dp))
+                                Text(cnt.toString(), color = C.Text2, fontSize = 11.sp)
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        }
+                    }
+                }
+
+                // ---------- каналы ----------
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(0.30f).fillMaxHeight().padding(end = 6.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp)
+                ) {
+                    if (channels.isEmpty()) {
+                        item {
+                            Box(Modifier.fillMaxWidth().padding(top = 90.dp), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("Каналов пока нет", color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                                    Spacer(Modifier.height(8.dp))
                                     Text(
-                                        cnt.toString(),
-                                        color = C.Text2,
-                                        fontSize = 12.sp, fontWeight = FontWeight.Medium
+                                        "Плейлист не загрузился — «Обновить плейлист» в настройках (в плеере двойное OK)",
+                                        color = C.Text2, fontSize = 13.sp
                                     )
                                 }
                             }
                         }
                     }
-                }
-            }
-            Box(Modifier.weight(1f).fillMaxHeight()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                if (channels.isEmpty()) {
-                    item {
-                        Box(Modifier.fillMaxWidth().padding(top = 110.dp), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("Каналов пока нет", color = C.Text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    "Плейлист не загрузился — «Обновить плейлист» в настройках (в плеере двойное OK → Параметры)",
-                                    color = C.Text2, fontSize = 14.sp,
-                                )
-                            }
-                        }
-                    }
-                }
-                itemsIndexed(channels, key = { _, ch -> ch.id }) { idx, ch ->
-                    val isSel = idx == selCh
-                    val rowH = if (isSel) 78.dp else 34.dp
-                    val chSlots = remember(programs[ch.id], windowStart, windowEnd) {
-                        slotsFor(programs[ch.id], windowStart, windowEnd)
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().height(rowH).padding(vertical = if (isSel) 3.dp else 1.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // --- канал ---
+                    itemsIndexed(channels, key = { _, ch -> ch.id }) { idx, ch ->
+                        val cur = idx == selCh
+                        val focused = area == Area.LIST && cur
                         val playing = ch.id == model.lastChannelId
                         Row(
                             Modifier
-                                .weight(0.30f)
-                                .fillMaxHeight()
+                                .fillMaxWidth()
+                                .padding(vertical = 1.dp)
                                 .clip(Ui.shape(10.dp))
-                                .background(if (isSel) C.Panel2.copy(alpha = 0.72f) else Color(0x00000000))
-                                .padding(end = 8.dp),
+                                .background(
+                                    when {
+                                        focused -> C.Panel2.copy(alpha = 0.85f)
+                                        else -> Color.Transparent
+                                    }
+                                )
+                                .height(42.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
-                                Modifier
-                                    .width(3.dp).fillMaxHeight().padding(vertical = 6.dp)
-                                    .clip(Ui.shape(3.dp))
-                                    .background(if (isSel) C.Accent else Color.Transparent)
+                                Modifier.width(3.dp).fillMaxHeight()
+                                    .background(if (focused) C.Accent else Color.Transparent)
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 ch.num.toString(),
                                 color = C.Text2,
-                                fontSize = if (isSel) 15.sp else 11.sp, fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.width(if (isSel) 26.dp else 20.dp)
+                                fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.width(22.dp)
                             )
-                            Logo(ch.logo, if (isSel) 40.dp else 22.dp)
-                            Spacer(Modifier.width(if (isSel) 9.dp else 6.dp))
+                            Logo(ch.logo, 26.dp)
+                            Spacer(Modifier.width(7.dp))
                             Text(
                                 ch.name,
                                 color = if (playing) Color(0xFF7CC4FF) else C.Text,
-                                fontSize = if (isSel) 16.sp else 12.sp,
-                                fontWeight = if (isSel || playing) FontWeight.SemiBold else FontWeight.Normal,
+                                fontSize = if (focused) 14.sp else 13.sp,
+                                fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            if (ch.favorite && isSel) {
-                                Spacer(Modifier.width(4.dp))
-                                Text("★", color = Color(0xFFFFD166), fontSize = 13.sp)
+                            if (ch.favorite) {
+                                Text("★", color = Color(0xFFFFD166), fontSize = 11.sp)
+                                Spacer(Modifier.width(3.dp))
                             }
                             if (playing) {
-                                Spacer(Modifier.width(5.dp))
-                                Text("▶", color = C.Accent, fontSize = if (isSel) 12.sp else 9.sp)
+                                Text("▶", color = C.Accent, fontSize = 11.sp)
+                                Spacer(Modifier.width(3.dp))
                             }
-                            if (Archive.available(ch) && isSel) {
-                                Spacer(Modifier.width(5.dp))
-                                ArchiveIcon(13.dp, C.Text2.copy(alpha = 0.85f))
-                            }
+                            Spacer(Modifier.width(4.dp))
                         }
+                    }
+                }
 
-                        Spacer(Modifier.width(6.dp))
+                // ---------- передачи выбранного канала ----------
+                Column(Modifier.weight(0.52f).fillMaxHeight()) {
+                    Row(
+                        Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Logo(sel?.logo.orEmpty(), 34.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                sel?.name ?: "",
+                                color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "Сегодня, ${fmtDate(now)} · передач: ${selSlots.size}",
+                                color = C.Text2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (sel != null && Archive.available(sel)) {
+                            ArchiveIcon(14.dp, C.Text2.copy(alpha = 0.85f))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "архив: ${if (sel.catchupDays > 0) "${sel.catchupDays} дн." else "${sel.archiveMinutes / 60} ч"}",
+                                color = C.Text2, fontSize = 12.sp
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Text("список: 3 суток назад … вперёд", color = C.Text2.copy(alpha = 0.6f), fontSize = 11.sp)
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(C.Border))
+                    Spacer(Modifier.height(6.dp))
 
-                        // --- программы ---
-                        Box(
-                            Modifier
-                                .weight(0.70f).fillMaxHeight()
-                                .clip(Ui.shape(10.dp))
-                                .onSizeChanged { viewportPx = it.width }
+                    if (selSlots.isEmpty()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                if (programs.isEmpty()) "Нет программы передач" else "Нет данных на этот день",
+                                color = C.Text2.copy(alpha = 0.7f), fontSize = 15.sp
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            state = progState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(end = 4.dp, bottom = 6.dp)
                         ) {
-                            if (chSlots.isEmpty()) {
-                                Box(
-                                    Modifier.fillMaxSize().background(C.Panel.copy(alpha = 0.70f)),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
-                                    Text(
-                                        if (programs.isEmpty()) "Нет программы передач" else "Нет данных",
-                                        color = C.Text2.copy(alpha = 0.6f), fontSize = 14.sp,
-                                        modifier = Modifier.padding(start = 16.dp)
-                                    )
+                            itemsIndexed(selSlots) { pi, slot ->
+                                val p = slot.prog
+                                val cur = now in slot.start until slot.end
+                                val past = slot.end <= now
+                                val focused = area == Area.GRID && pi == selProg
+                                val hasArch = past && sel != null && Archive.inWindow(sel!!, slot.end, now)
+                                val day = dayStart(slot.start)
+                                val newDay = pi == 0 || day != dayStart(selSlots[pi - 1].start)
+                                if (newDay) {
+                                    val dLabel = when (day) {
+                                        dayStart(now) -> "Сегодня"
+                                        dayStart(now) - 86_400_000L -> "Вчера"
+                                        else -> fmtDate(day)
+                                    }
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(start = 6.dp, top = 8.dp, bottom = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(dLabel, color = C.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Spacer(Modifier.width(8.dp))
+                                        Box(Modifier.weight(1f).height(1.dp).background(C.Border))
+                                    }
                                 }
-                            } else {
                                 Row(
                                     Modifier
-                                        .offset { IntOffset(-scrollPx, 0) }
-                                        .width(contentWidthDp.dp)
-                                        .fillMaxHeight()
-                                ) {
-                                    var cursor = windowStart
-                                    chSlots.forEachIndexed { pi, slot ->
-                                        if (slot.start > cursor) {
-                                            Spacer(Modifier.width((((slot.start - cursor) / 60000f) * minuteDp).dp))
-                                        }
-                                        val dur = (((slot.end - slot.start) / 60000f) * minuteDp).dp
-                                        val cur = now in slot.start until slot.end
-                                        val past = slot.end <= now
-                                        val focused = idx == selCh && area == Area.GRID && pi == selProg
-                                        val hasArch = Archive.inWindow(ch, slot.end, now)
-                                        Box(
-                                            Modifier
-                                                .width(dur)
-                                                .fillMaxHeight()
-                                                .background(
-                                                    when {
-                                                        focused -> Color(0xFF4A5E74)
-                                                        cur -> Color(0xFF33465A)
-                                                        past -> C.Panel.copy(alpha = 0.42f)
-                                                        else -> C.Panel.copy(alpha = 0.78f)
-                                                    }
-                                                )
-                                                .then(if (focused) Modifier.border(2.dp, Color(0xFFF2F7FC)) else Modifier)
-                                        ) {
-                                            if (isSel) {
-                                                // слишком узкая плашка — выводим только время
-                                                val narrow = dur < 96.dp
-                                                Column(Modifier.fillMaxSize().padding(horizontal = if (narrow) 4.dp else 10.dp, vertical = 6.dp)) {
-                                                    if (narrow) {
-                                                        Spacer(Modifier.weight(1f))
-                                                    } else {
-                                                        Text(
-                                                            slot.prog.title.ifBlank { "Без названия" },
-                                                            color = if (past) C.Text2 else C.Text,
-                                                            fontSize = 15.sp,
-                                                            fontWeight = if (cur) FontWeight.SemiBold else FontWeight.Normal,
-                                                            maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                                            lineHeight = 17.sp,
-                                                            modifier = Modifier.weight(1f)
-                                                        )
-                                                    }
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        if (hasArch && !narrow) {
-                                                            ArchiveIcon(12.dp)
-                                                            Spacer(Modifier.weight(1f))
-                                                        }
-                                                        Text(
-                                                            if (narrow) fmtTime(slot.start) else fmtTimeRange(slot.start, slot.end),
-                                                            color = C.Text2, fontSize = if (narrow) 10.sp else 11.sp
-                                                        )
-                                                    }
-                                                    if (cur) {
-                                                        val frac = ((now - slot.start).toFloat() / (slot.end - slot.start).toFloat()).coerceIn(0f, 1f)
-                                                        Box(
-                                                            Modifier.fillMaxWidth().height(3.dp).background(C.Border)
-                                                        ) {
-                                                            Box(
-                                                                Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent)
-                                                            )
-                                                        }
-                                                    }
-                                                }
+                                        .fillMaxWidth()
+                                        .padding(vertical = 2.dp)
+                                        .clip(Ui.shape(11.dp))
+                                        .background(
+                                            when {
+                                                focused -> Color(0xFF1A2836)
+                                                past -> C.Panel.copy(alpha = 0.42f)
+                                                else -> C.Panel.copy(alpha = 0.80f)
                                             }
-                                            // тонкая полупрозрачная линия-разделитель вместо отдельной карточки
-                                            Box(
-                                                Modifier
-                                                    .align(Alignment.CenterEnd)
-                                                    .width(1.dp).fillMaxHeight()
-                                                    .background(Color.White.copy(alpha = 0.10f))
+                                        )
+                                        .then(if (focused) Modifier.border(2.dp, C.Accent, Ui.shape(11.dp)) else Modifier)
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.width(56.dp)) {
+                                        Text(
+                                            fmtTime(slot.start),
+                                            color = if (past) C.Text2 else C.Text,
+                                            fontSize = 15.sp, fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(fmtTime(slot.end), color = C.Text2, fontSize = 11.sp)
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            p.title.ifBlank { "Без названия" },
+                                            color = if (past) C.Text2 else C.Text,
+                                            fontSize = 15.sp, fontWeight = if (cur) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                                        )
+                                        val d = p.desc.replace('\n', ' ').trim()
+                                        if (d.isNotEmpty()) {
+                                            Text(
+                                                d,
+                                                color = C.Text2, fontSize = 12.sp, lineHeight = 15.sp,
+                                                maxLines = 2, overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        cursor = slot.end
+                                        if (cur) {
+                                            val frac = ((now - slot.start).toFloat() / (slot.end - slot.start).toFloat())
+                                                .coerceIn(0f, 1f)
+                                            Spacer(Modifier.height(5.dp))
+                                            Box(Modifier.fillMaxWidth().height(4.dp).clip(Ui.shape(2.dp)).background(C.Border)) {
+                                                Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent))
+                                            }
+                                        }
                                     }
-                                    if (cursor < windowEnd) {
-                                        Spacer(Modifier.width((((windowEnd - cursor) / 60000f) * minuteDp).dp))
+                                    if (hasArch || cur) {
+                                        Spacer(Modifier.width(8.dp))
+                                        if (cur) {
+                                            Box(
+                                                Modifier.clip(Ui.shape(99.dp)).background(C.Accent.copy(alpha = 0.22f))
+                                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                                            ) { Text("СЕЙЧАС", color = C.Text, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                                        } else {
+                                            Box(
+                                                Modifier.clip(Ui.shape(99.dp))
+                                                    .background(C.Accent.copy(alpha = 0.14f))
+                                                    .border(1.dp, C.Accent.copy(alpha = 0.4f), Ui.shape(99.dp))
+                                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                                            ) { Text("АРХИВ", color = Color(0xFF7CC4FF), fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-
-                // линия «сейчас» поверх сетки
-                if (viewportPx > 0) {
-                    val dd = density.density
-                    val xPx = 12f * dd + viewportPx * (0.30f / 0.70f) + 6f * dd +
-                            ((now - windowStart) / 60000f) * minuteDp * dd - scrollPx
-                    if (xPx > 30f * dd) {
-                        Box(
-                            Modifier
-                                .offset { IntOffset(xPx.toInt(), 0) }
-                                .width(1.dp).fillMaxHeight()
-                                .background(Color.White.copy(alpha = 0.45f))
-                        )
-                        Box(
-                            Modifier
-                                .offset { IntOffset(xPx.toInt() - 3, 4) }
-                                .size(7.dp).clip(Ui.shape(4.dp))
-                                .background(Color.White)
-                        )
-                    }
-                }
-            }
             }
 
             // ---------- подсказка ----------
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 26.dp, bottom = 8.dp), horizontalArrangement = Arrangement.End) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 22.dp, top = 4.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
                 Text(
-                    "OK — смотреть · удерж. OK — описание · ↑↓ — канал · ◄ — категории · ► — передачи · BACK — плеер",
-                    color = C.Text2.copy(alpha = 0.46f), fontSize = 12.sp,
+                    when (area) {
+                        Area.GROUPS -> "▲▼ — категории · ► — к каналам"
+                        Area.LIST -> "▲▼ — каналы · ► — передачи · ◄ — категории · OK — смотреть"
+                        Area.GRID -> "▲▼ — передачи · OK — смотреть (архив тоже) · удерж. OK — описание · ◄ — каналы"
+                    },
+                    color = C.Text2.copy(alpha = 0.55f), fontSize = 12.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
-            }
+                Text("BACK — плеер", color = C.Text2.copy(alpha = 0.55f), fontSize = 12.sp)
             }
         }
 
@@ -793,7 +677,7 @@ fun GuideScreen(
                     digitBuf,
                     color = C.Text, fontSize = 40.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier
-                        .padding(top = 16.dp)
+                        .padding(top = 56.dp)
                         .clip(Ui.shape(12.dp))
                         .background(C.Panel)
                         .padding(horizontal = 24.dp, vertical = 4.dp)
@@ -801,7 +685,6 @@ fun GuideScreen(
             }
         }
 
-        // гид ещё формируется (загрузка программ) — три точки, сам гид не показываем
         if (!guideReady) {
             Box(
                 Modifier
@@ -812,5 +695,3 @@ fun GuideScreen(
         }
     }
 }
-
-private data class GroupOption(val title: String, val value: Long?)

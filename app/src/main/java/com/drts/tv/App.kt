@@ -168,20 +168,10 @@ fun TvApp() {
                 BackHub.clearExitHint()
             }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Row(
-                    Modifier
-                        .clip(Ui.shape(14.dp))
-                        .background(C.Panel.copy(alpha = 0.94f))
-                        .border(1.dp, C.Border, Ui.shape(14.dp))
-                        .padding(horizontal = 22.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    BackGlyph(C.Accent, 24.dp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    BackGlyph(C.Accent, 26.dp)
                     Spacer(Modifier.width(12.dp))
-                    Text(
-                        "Нажмите кнопку BACK ещё раз для выхода",
-                        color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Medium
-                    )
+                    CaptionAccent("Нажмите кнопку BACK ещё раз для выхода", 18.sp)
                 }
             }
         }
@@ -437,7 +427,7 @@ private fun EpgIcon(done: Boolean, breathing: Boolean) {
     }
 }
 
-/** Карточка подробного описания передачи (длинное OK в гиде и в плеере) — в стиле OSD-плашек. */
+/** Карточка подробного описания передачи (длинное OK в гиде и в плеере) — панель с рамкой. */
 @Composable
 fun ProgramDetailDialog(prog: Program, channelName: String?, now: Long, scroll: ScrollState, osdA: Float = 1f) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {

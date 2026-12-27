@@ -26,8 +26,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -59,7 +61,9 @@ object HoldRing {
         "exit" -> "Удерживайте BACK для выхода"
         "favorites" -> "Избранное"
         "guide" -> "Гид передач"
-        "info" -> "Описание передачи"
+        "info" -> "Плашка канала"
+        "ok" -> "Плашка канала"
+        "detail" -> "Описание передачи"
         "chlist" -> "Список каналов"
         "historyUp", "historyDown" -> "История каналов"
         else -> ""
@@ -113,18 +117,30 @@ fun LongPressRingOverlay() {
             }
             val lbl = HoldRing.label(act)
             if (lbl.isNotEmpty()) {
-                Text(
-                    lbl,
-                    color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .padding(top = 12.dp)
-                        .clip(Ui.shape(12.dp))
-                        .background(C.Panel.copy(alpha = 0.88f))
-                        .border(1.dp, C.Border, Ui.shape(12.dp))
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                )
+                CaptionAccent(lbl, 18.sp, Modifier.padding(top = 12.dp))
             }
         }
+    }
+}
+
+/** Подпись без плашки: цвет акцента с тонкой тёмной обводкой — читается на любом фоне. */
+@Composable
+fun CaptionAccent(text: String, fontSize: androidx.compose.ui.unit.TextUnit = 18.sp, modifier: Modifier = Modifier) {
+    Box(modifier) {
+        Text(
+            text,
+            style = TextStyle(
+                drawStyle = Stroke(width = 4f),
+                shadow = Shadow(Color.Black.copy(alpha = 0.7f), Offset(0f, 2f), 8f)
+            ),
+            color = Color(0xFF0B0D10),
+            fontSize = fontSize, fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text,
+            color = C.Accent,
+            fontSize = fontSize, fontWeight = FontWeight.SemiBold
+        )
     }
 }
 
@@ -176,7 +192,7 @@ fun ActionGlyph(act: String, color: Color, size: Dp) {
                 drawLine(color, Offset(cx - w * 0.18f, t - w * 0.12f), Offset(cx - w * 0.18f, t + w * 0.06f), sw, cap = StrokeCap.Round)
                 drawLine(color, Offset(cx + w * 0.18f, t - w * 0.12f), Offset(cx + w * 0.18f, t + w * 0.06f), sw, cap = StrokeCap.Round)
             }
-            "info" -> {
+            "info", "ok", "detail" -> {
                 val r = w * 0.4f
                 drawCircle(color, r, Offset(cx, cy), style = Stroke(sw))
                 drawLine(color, Offset(cx, cy - w * 0.14f), Offset(cx, cy + w * 0.24f), sw, cap = StrokeCap.Round)

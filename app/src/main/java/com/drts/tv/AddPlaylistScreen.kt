@@ -34,15 +34,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-/** Добавление плейлиста: файл, ссылка (буфер / мастер «префикс + домен + ключ») или Xtream Codes. */
+/** Добавление плейлиста: файл, ссылка, Xtream Codes или ввод с телефона (QR → веб-форма). */
 @Composable
 fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
     var mode by remember { mutableStateOf("FILE") }
     var url by remember { mutableStateOf("") }
     var epg by remember { mutableStateOf("") }
-    var pre by remember { mutableStateOf("") }     // префикс поддомена (iLook генерирует его отдельно)
-    var dom by remember { mutableStateOf("") }     // основной домен
-    var key by remember { mutableStateOf("") }     // ключ плейлиста
     var host by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
@@ -60,23 +57,18 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
             onDispose { BackHub.remove(token) }
         }
     }
+    // сервер ввода с телефона поднимается только когда выбран способ «с телефона»
+    var pairMode by remember { mutableStateOf<String?>(null) }   // "link" | "file" | null
+    LaunchedEffect(pairMode) {
+        val pm = pairMode
+        if (pm != null) PairServer.start(model, ctx, pm) else PairServer.stop()
+    }
+    DisposableEffect(Unit) { onDispose { PairServer.stop() } }
     val railFirst = remember { FocusRequester() }
     // фокус — в левой колонке категорий, как в настройках
     LaunchedEffect(Unit) {
         delay(220)
         try { railFirst.requestFocus() } catch (_: Exception) {}
-    }
-
-    // Сборка ссылки из частей: https://<префикс>.<домен>/iptv/<ключ>/index.m3u8
-    fun assemble(): String {
-        val p = pre.trim().trim('.'); val d = dom.trim().trim('.')
-        val k = key.trim().trim('/')
-        if (p.isEmpty() || d.isEmpty() || k.isEmpty()) return ""
-        return "https://$p.$d/iptv/$k/index.m3u8"
-    }
-    fun syncUrlFromParts() {
-        val a = assemble()
-        if (a.isNotEmpty()) { url = a; localError = null }
     }
 
     // Файл: свой браузер (SAF на ТВ — заглушка) → копируем в приватную папку → загружаем как file://
@@ -152,27 +144,35 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                 Column(Modifier.width(250.dp).fillMaxHeight()) {
                     RailCat(
                         title = "Файл",
-                        hint = "с флешки или из «Загрузок»",
+                        hint = "передать с телефона или из памяти ТВ",
                         active = mode == "FILE",
                         focusRequester = railFirst,
-                        onFocus = { mode = "FILE"; localError = null },
-                        onClick = { mode = "FILE"; localError = null },
+                        onFocus = { mode = "FILE"; pairMode = null; localError = null },
+                        onClick = { mode = "FILE"; pairMode = null; localError = null },
                     )
                     Spacer(Modifier.height(8.dp))
                     RailCat(
                         title = "Ссылка",
-                        hint = "m3u / m3u8, буфер, мастер по частям",
+                        hint = "вставить из буфера или ввести с телефона",
                         active = mode == "LINK",
-                        onFocus = { mode = "LINK"; localError = null },
-                        onClick = { mode = "LINK"; localError = null },
+                        onFocus = { mode = "LINK"; pairMode = null; localError = null },
+                        onClick = { mode = "LINK"; pairMode = null; localError = null },
                     )
                     Spacer(Modifier.height(8.dp))
                     RailCat(
                         title = "Xtream Codes",
                         hint = "сервер, логин, пароль",
                         active = mode == "XTREAM",
-                        onFocus = { mode = "XTREAM"; localError = null },
-                        onClick = { mode = "XTREAM"; localError = null },
+                        onFocus = { mode = "XTREAM"; pairMode = null; localError = null },
+                        onClick = { mode = "XTREAM"; pairMode = null; localError = null },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    RailCat(
+                        title = "EPG",
+                        hint = "адрес телепрограммы (необязательно)",
+                        active = mode == "EPG",
+                        onFocus = { mode = "EPG"; pairMode = null; localError = null },
+                        onClick = { mode = "EPG"; pairMode = null; localError = null },
                     )
                     Spacer(Modifier.weight(1f))
                     if (model.syncStage != null) {
@@ -192,8 +192,14 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                     if (mode == "FILE") {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             FocusButton(
-                                text = "Выбрать файл .m3u / .m3u8…",
+                                text = "Передать с телефона",
                                 primary = true, focusRequester = firstField,
+                                enabled = !syncing,
+                                onClick = { pairMode = "file"; localError = null }
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            FocusButton(
+                                text = "Выбрать файл .m3u / .m3u8…",
                                 enabled = !syncing,
                                 onClick = { picking = true }
                             )
@@ -202,8 +208,11 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                                 Text("Загружается: $fileNote", color = C.Text2, fontSize = 15.sp)
                             }
                         }
-                        Spacer(Modifier.height(10.dp))
-                        Text("Файл с флешки или из «Загрузок» — копируется в память приложения", color = C.Text2, fontSize = 13.sp)
+                        if (pairMode != "file") {
+                            Spacer(Modifier.height(10.dp))
+                            Text("С телефона — выбери файл в браузере и отправь на ТВ по Wi-Fi. Или файл из памяти ТВ (флешка / «Загрузки»).", color = C.Text2, fontSize = 13.sp)
+                        }
+                        if (pairMode == "file") PairBlock("Файл с телефона", "На телефоне выбери файл плейлиста — он сразу начнёт загружаться на ТВ.")
                     }
 
                     if (mode == "LINK") {
@@ -222,47 +231,43 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                             })
                         }
                         Spacer(Modifier.height(10.dp))
-                        Text(
-                            "Мастер по частям — если ссылку неудобно вводить целиком (префикс у iLook генерируется отдельно)",
-                            color = C.Text2, fontSize = 13.sp
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedTextField(
-                                value = pre, onValueChange = { pre = it; syncUrlFromParts() },
-                                label = { Text("Префикс") }, singleLine = true, colors = fieldColors,
-                                shape = Ui.shape(10.dp), modifier = Modifier.weight(0.9f)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FocusButton(
+                                text = "Ввести с телефона",
+                                primary = (pairMode != "link"),
+                                enabled = !syncing,
+                                onClick = { pairMode = "link"; localError = null }
                             )
-                            OutlinedTextField(
-                                value = dom, onValueChange = { dom = it; syncUrlFromParts() },
-                                label = { Text("Домен") }, singleLine = true, colors = fieldColors,
-                                shape = Ui.shape(10.dp), modifier = Modifier.weight(1.2f)
-                            )
-                            OutlinedTextField(
-                                value = key, onValueChange = { key = it; syncUrlFromParts() },
-                                label = { Text("Ключ") }, singleLine = true, colors = fieldColors,
-                                shape = Ui.shape(10.dp), modifier = Modifier.weight(1.2f)
-                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text("набрать ссылку или логин по Wi-Fi с телефона", color = C.Text2, fontSize = 13.sp)
                         }
-                        val asm = assemble()
-                        if (asm.isNotEmpty()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                asm, color = Color(0xFFBFE3FF), fontSize = 13.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
+                        if (pairMode == "link") PairBlock("Ввод с телефона", "Откроется форма: ilook (префикс + ключ), Xtream Codes или готовая ссылка m3u.")
+                    }
+
+                    if (mode == "EPG") {
                         OutlinedTextField(
                             value = epg,
                             onValueChange = { epg = it },
                             label = { Text("EPG-адрес XMLTV (необязательно — по умолчанию epg.one)") },
                             singleLine = true, colors = fieldColors, shape = Ui.shape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.focusRequester(firstField).fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "Адрес применяется к ссылке m3u и файлу плейлиста, которые добавляешь на экране. Поле можно оставить пустым — тогда берётся источник из плейлиста (url-tvg) или epg.one; источник для уже добавленного плейлиста меняется в Настройках → «Плейлист и EPG».",
+                            color = C.Text2, fontSize = 13.sp, lineHeight = 18.sp
                         )
                     }
 
                     if (mode == "XTREAM") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Быстрый выбор:", color = C.Text2, fontSize = 13.sp)
+                            Spacer(Modifier.width(10.dp))
+                            FocusButton("ilook.tv", onClick = { host = "http://ilook.tv"; localError = null })
+                            Spacer(Modifier.width(8.dp))
+                            FocusButton("ilook.vip", onClick = { host = "http://ilook.vip"; localError = null })
+                        }
+                        Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
                             value = host,
                             onValueChange = { host = it; localError = null },
@@ -294,7 +299,7 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
 
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (mode != "FILE") {
+                if (mode != "FILE" && mode != "EPG") {
                     FocusButton(
                         text = "Проверить и добавить",
                         primary = true,
@@ -400,5 +405,35 @@ private fun FocusButton(
             .padding(horizontal = 18.dp, vertical = 12.dp),
     ) {
         Text(text, color = if (!enabled) C.Text2 else if (primary) C.OnAccent else C.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** Блок «с телефона»: QR, адрес и статус приёма. Показывается только на выбранном способе. */
+@Composable
+private fun PairBlock(title: String, hint: String) {
+    val purl = PairServer.url
+    Spacer(Modifier.height(12.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (purl.isNotEmpty()) {
+            QrImage(purl, 200)
+            Spacer(Modifier.width(20.dp))
+        }
+        Column {
+            Text(title, color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            if (purl.isNotEmpty()) {
+                Text("Открой в браузере телефона (тот же Wi-Fi):", color = C.Text2, fontSize = 14.sp)
+                Spacer(Modifier.height(2.dp))
+                Text(purl, color = C.Accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text(hint, color = C.Text2, fontSize = 13.sp)
+            } else {
+                Text("Поднимаю сервер… если долго — проверь сеть на ТВ", color = Color(0xFFFFB4B4), fontSize = 14.sp)
+            }
+            if (PairServer.status.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(PairServer.status, color = C.Accent, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 }

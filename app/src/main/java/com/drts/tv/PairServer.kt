@@ -1,0 +1,384 @@
+package com.drts.tv
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.dp
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import kotlin.concurrent.thread
+
+/**
+ * Мини-сервер для ввода плейлиста с телефона (по Wi-Fi, без установки приложения):
+ * на ТВ показывается адрес и QR, в браузере телефона открывается форма ilook / Xtream / m3u,
+ * отправка POST /add → AppModel.addXtream / addM3u на главном потоке.
+ */
+object PairServer {
+    const val PORT = 8765
+
+    var running by mutableStateOf(false); private set
+    var url by mutableStateOf(""); private set
+    var status by mutableStateOf(""); private set
+
+    private var sock: ServerSocket? = null
+    private var model: AppModel? = null
+    private var ctx: Context? = null
+    private var pageKind = "link"      // link — форма ввода ссылки; file — загрузка файла плейлиста
+    private val main = Handler(Looper.getMainLooper())
+
+    fun start(m: AppModel, c: Context, kind: String) {
+        if (sock != null && model === m && pageKind == kind) return
+        stop()
+        model = m
+        ctx = c.applicationContext
+        pageKind = kind
+        status = ""
+        thread(isDaemon = true, name = "pair-server") {
+            try {
+                val s = ServerSocket()
+                s.reuseAddress = true
+                s.bind(InetSocketAddress(PORT))
+                sock = s
+                val ip = localIp()
+                url = if (ip != null) "http://$ip:$PORT" else ""
+                running = true
+                while (!s.isClosed) {
+                    val c = try { s.accept() } catch (e: Exception) { break }
+                    thread(isDaemon = true, name = "pair-conn") { runCatching { handle(c) } }
+                }
+            } catch (e: Exception) {
+                Log.w("drtsTV", "pair server: ${e.message}")
+                running = false
+            }
+        }
+    }
+
+    fun stop() {
+        runCatching { sock?.close() }
+        sock = null
+        running = false
+    }
+
+    /** Адрес ТВ в локальной сети (предпочитаем Wi-Fi/Ethernet). */
+    private fun localIp(): String? {
+        var fallback: String? = null
+        try {
+            for (nif in NetworkInterface.getNetworkInterfaces() ?: return null) {
+                if (!nif.isUp || nif.isLoopback) continue
+                val nm = nif.name.lowercase()
+                if (nm.startsWith("tun") || nm.startsWith("tap") || nm.startsWith("ppp") ||
+                    nm.contains("rmnet") || nm.contains("veth") || nm.contains("virtual")) continue
+                for (a in nif.inetAddresses) {
+                    if (a is Inet4Address && a.isSiteLocalAddress) {
+                        val ip = a.hostAddress ?: continue
+                        if (nm.startsWith("wlan") || nm.startsWith("eth")) return ip
+                        if (fallback == null) fallback = ip
+                    }
+                }
+            }
+        } catch (_: Exception) { }
+        return fallback
+    }
+
+    private fun handle(c: Socket) {
+        c.use { s ->
+            s.soTimeout = 8000
+            val ins = s.getInputStream()
+            val line = readLine(ins) ?: return
+            val parts = line.split(" ")
+            if (parts.size < 2) return
+            val method = parts[0].uppercase()
+            val target = parts[1]
+            var contentLen = 0
+            while (true) {
+                val h = readLine(ins) ?: break
+                if (h.isEmpty()) break
+                if (h.lowercase().startsWith("content-length:")) {
+                    contentLen = h.substringAfter(':').trim().toIntOrNull() ?: 0
+                }
+            }
+            val raw: ByteArray = if (contentLen > 0) {
+                val buf = ByteArray(contentLen.coerceAtMost(16 * 1024 * 1024))
+                var off = 0
+                while (off < buf.size) {
+                    val n = ins.read(buf, off, buf.size - off)
+                    if (n < 0) break
+                    off += n
+                }
+                if (off == buf.size) buf else buf.copyOf(off)
+            } else ByteArray(0)
+            val body = String(raw, Charsets.UTF_8)
+
+            val path = target.substringBefore('?')
+            val query = target.substringAfter('?', "")
+            val out = s.getOutputStream()
+            when {
+                method == "GET" && (path == "/" || path == "/index.html") ->
+                    respond(out, 200, if (pageKind == "file") filePage() else formPage())
+                method == "POST" && path == "/add" ->
+                    respond(out, 200, submit(body))
+                method == "POST" && path == "/file" -> {
+                    val nm = parseForm(query)["name"].orEmpty()
+                    respond(out, 200, upload(raw, nm))
+                }
+                else -> respond(out, 404, page("Не найдено", "<p>Открой <b>/</b> — там форма ввода плейлиста.</p>"))
+            }
+            runCatching { out.flush() }
+        }
+    }
+
+    /**
+     * Приём файла плейлиста с телефона (POST /file?name=…): тело — сам файл.
+     * Кладём в filesDir/playlists и запускаем addM3u с file://.
+     */
+    private fun upload(raw: ByteArray, rawName: String): String {
+        val m = model
+        val c = ctx
+        if (m == null || c == null) return page("ТВ не готов", "<p>Приложение на ТВ перезапущено — открой адрес заново.</p>")
+        if (raw.isEmpty()) return page("Пустой файл", "<p>Файл пустой. <a href='/'>Назад</a></p>")
+        if (raw.size > 16 * 1024 * 1024) return page("Слишком большой файл", "<p>Максимум 16 МБ. <a href='/'>Назад</a></p>")
+        val safe = rawName.substringAfterLast('/').substringAfterLast('\\')
+            .filter { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' }
+            .ifEmpty { "playlist.m3u8" }
+        val name = if (safe.contains('.')) safe else "$safe.m3u8"
+        return try {
+            val dir = java.io.File(c.filesDir, "playlists").apply { mkdirs() }
+            val dst = java.io.File(dir, name)
+            dst.outputStream().use { it.write(raw) }
+            main.post { m.addM3u("file://" + dst.absolutePath, "") }
+            status = "Принято с телефона: файл $name (${raw.size} Б)"
+            done("Файл передан на ТВ: $name (${raw.size} Б)")
+        } catch (e: Exception) {
+            page("Ошибка", "<p>Не удалось сохранить файл: ${e.message}. <a href='/'>Назад</a></p>")
+        }
+    }
+
+    /** Приём формы: kind=ilook|xtream|m3u → в AppModel. */
+    private fun submit(body: String): String {
+        val f = parseForm(body)
+        val kind = f["kind"].orEmpty()
+        val m = model
+        if (m == null) return page("ТВ не готов", "<p>Приложение на ТВ перезапущено — открой адрес заново.</p>")
+        when (kind) {
+            "ilook" -> {
+                val pre = f["pre"].orEmpty().trim().trim('.')
+                val dom = f["dom"].orEmpty().trim().trim('.').ifEmpty { "ilook.tv" }
+                val key = f["key"].orEmpty().trim().trim('/')
+                if (pre.isEmpty() || key.isEmpty())
+                    return page("Не хватает данных", "<p>Нужны префикс и ключ. <a href='/'>Назад</a></p>")
+                val u = "https://$pre.$dom/iptv/$key/index.m3u8"
+                val epg = f["epg"].orEmpty().trim()
+                main.post { m.addM3u(u, epg) }
+                status = "Принято с телефона: $u"
+                return done("Ссылка ilook передана на ТВ: $u")
+            }
+            "xtream" -> {
+                val host = f["host"].orEmpty().trim().let {
+                    if (it.isEmpty()) "" else if (it.startsWith("http")) it else "http://$it"
+                }
+                val user = f["user"].orEmpty().trim()
+                val pass = f["pass"].orEmpty().trim()
+                if (host.isEmpty() || user.isEmpty() || pass.isEmpty())
+                    return page("Не хватает данных", "<p>Нужны сервер, логин и пароль. <a href='/'>Назад</a></p>")
+                main.post { m.addXtream(host, user, pass) }
+                status = "Принято с телефона: Xtream $user@$host"
+                return done("Xtream передан на ТВ: $user@$host")
+            }
+            "m3u" -> {
+                val u = f["url"].orEmpty().trim()
+                if (u.isEmpty() || !(u.startsWith("http") || u.startsWith("file:")))
+                    return page("Не хватает данных", "<p>Нужна ссылка http(s)://… <a href='/'>Назад</a></p>")
+                val epg = f["epg"].orEmpty().trim()
+                main.post { m.addM3u(u, epg) }
+                status = "Принято с телефона: $u"
+                return done("Ссылка передана на ТВ: $u")
+            }
+            else -> return page("Неизвестный тип", "<p><a href='/'>Назад</a></p>")
+        }
+    }
+
+    private fun parseForm(body: String): Map<String, String> {
+        val m = HashMap<String, String>()
+        for (kv in body.split('&')) {
+            if (kv.isEmpty()) continue
+            val k = kv.substringBefore('=')
+            val v = kv.substringAfter('=', "")
+            val kd = runCatching { URLDecoder.decode(k, "UTF-8") }.getOrDefault(k)
+            val vd = runCatching { URLDecoder.decode(v, "UTF-8") }.getOrDefault(v)
+            m[kd] = vd
+        }
+        return m
+    }
+
+    private fun readLine(ins: InputStream): String? {
+        val sb = StringBuilder()
+        var prev = -1
+        while (true) {
+            val b = ins.read()
+            if (b < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (b == '\n'.code) return sb.toString().trimEnd('\r')
+            if (sb.length < 8192) sb.append(b.toChar())
+            prev = b
+        }
+    }
+
+    private fun respond(out: OutputStream, code: Int, html: String) {
+        val bytes = html.toByteArray(Charsets.UTF_8)
+        val head = "HTTP/1.1 $code ${if (code == 200) "OK" else "Not Found"}\r\n" +
+            "Content-Type: text/html; charset=utf-8\r\n" +
+            "Content-Length: ${bytes.size}\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "Connection: close\r\n\r\n"
+        out.write(head.toByteArray(Charsets.US_ASCII))
+        out.write(bytes)
+    }
+
+    // ---------- HTML для телефона ----------
+
+    private fun page(title: String, body: String): String = """
+        <!doctype html><html lang="ru"><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>$title — drtsTV</title><style>$CSS</style></head>
+        <body><div class="wrap"><h1>drtsTV · $title</h1>$body</div></body></html>
+    """.trimIndent()
+
+    private fun done(msg: String): String = page(
+        "Готово",
+        "<p class='ok'>$msg</p><p>Плейлист загружается на ТВ — смотри экран приставки.</p>" +
+            "<p><a href='/'>Добавить ещё</a></p>"
+    )
+
+    /** Страница для режима «Файл → с телефона»: выбор файла и загрузка на приставку. */
+    private fun filePage(): String = page(
+        "файл плейлиста", """
+            <p class="muted">Выбери файл плейлиста на телефоне — он уйдёт на приставку и сразу начнёт загружаться.</p>
+            <form id="fu">
+              <label>Файл .m3u / .m3u8
+                <input type="file" id="fi" accept=".m3u,.m3u8,text/plain,audio/x-mpegurl,application/vnd.apple.mpegurl">
+              </label>
+              <button type="submit">Передать на ТВ</button>
+            </form>
+            <p id="st" class="ok"></p>
+            <script>
+            document.getElementById('fu').onsubmit = function (e) {
+              e.preventDefault();
+              var fi = document.getElementById('fi');
+              var st = document.getElementById('st');
+              var f = fi.files[0];
+              if (!f) { st.textContent = 'Файл не выбран'; return; }
+              st.textContent = 'Отправка: ' + f.name + ' …';
+              fetch('/file?name=' + encodeURIComponent(f.name), { method: 'POST', body: f })
+                .then(function (r) { return r.text(); })
+                .then(function (t) {
+                  st.textContent = t.indexOf('передан') >= 0 ? 'Готово: ' + f.name + ' на ТВ' : 'Ошибка: файл не принят';
+                  if (t.indexOf('передан') >= 0) document.getElementById('fu').style.display = 'none';
+                })
+                .catch(function (err) { st.textContent = 'Ошибка сети: ' + err; });
+            };
+            </script>
+            """.trimIndent()
+    )
+
+    private fun formPage(): String {
+        val sel = "ilook.tv"
+        return page(
+            "ввод плейлиста", """
+            <p class="muted">Форма отправит данные на приставку — ничего набирать пультом не нужно.</p>
+
+            <h2>ilook — по частям</h2>
+            <form method="post" action="/add">
+              <input type="hidden" name="kind" value="ilook">
+              <label>Сервер
+                <select name="dom">
+                  <option value="ilook.tv" $sel>ilook.tv</option>
+                  <option value="ilook.vip">ilook.vip</option>
+                </select>
+              </label>
+              <label>Префикс <input name="pre" autocapitalize="off" autocomplete="off" placeholder="например ab12"></label>
+              <label>Ключ <input name="key" autocapitalize="off" autocomplete="off" placeholder="ключ плейлиста"></label>
+              <label>EPG (необязательно) <input name="epg" autocapitalize="off" autocomplete="off"></label>
+              <button type="submit">Отправить на ТВ</button>
+            </form>
+
+            <h2>Xtream Codes</h2>
+            <form method="post" action="/add">
+              <input type="hidden" name="kind" value="xtream">
+              <label>Сервер <input name="host" autocapitalize="off" autocomplete="off" placeholder="ilook.tv"></label>
+              <label>Логин <input name="user" autocapitalize="off" autocomplete="username"></label>
+              <label>Пароль <input name="pass" type="password" autocomplete="current-password"></label>
+              <button type="submit">Отправить на ТВ</button>
+            </form>
+
+            <h2>Готовая ссылка m3u</h2>
+            <form method="post" action="/add">
+              <input type="hidden" name="kind" value="m3u">
+              <label>Ссылка <input name="url" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="https://…/index.m3u8"></label>
+              <label>EPG (необязательно) <input name="epg" autocapitalize="off" autocomplete="off"></label>
+              <button type="submit">Отправить на ТВ</button>
+            </form>
+            """.trimIndent()
+        )
+    }
+
+    private val CSS = """
+        *{box-sizing:border-box}
+        body{margin:0;background:#0B0D10;color:#F1F3F5;font:16px/1.45 -apple-system,Segoe UI,Roboto,sans-serif}
+        .wrap{max-width:520px;margin:0 auto;padding:18px 16px 40px}
+        h1{font-size:20px;color:#3EA6FF;margin:6px 0 10px}
+        h2{font-size:16px;margin:22px 0 8px;color:#9AA0A6;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+        form{background:#15181C;border:1px solid #2A323C;border-radius:14px;padding:14px}
+        label{display:block;font-size:13px;color:#9AA0A6;margin:0 0 10px}
+        input,select{display:block;width:100%;margin-top:4px;padding:11px 12px;border-radius:10px;
+          border:1px solid #2A323C;background:#1E232A;color:#F1F3F5;font-size:16px}
+        input:focus,select:focus{outline:none;border-color:#3EA6FF}
+        button{width:100%;margin-top:4px;padding:13px;border:0;border-radius:10px;background:#3EA6FF;
+          color:#0B0D10;font-size:16px;font-weight:700}
+        button:active{opacity:.8}
+        .muted{color:#9AA0A6;font-size:14px}
+        .ok{color:#7CC4FF;font-weight:600}
+        a{color:#3EA6FF}
+    """.trimIndent()
+}
+
+/** QR-код ссылки (zxing) на белой подложке — сканируется с телефона. */
+@Composable
+fun QrImage(text: String, px: Int = 480, modifier: Modifier = Modifier) {
+    val bmp = remember(text, px) {
+        runCatching {
+            val m = com.google.zxing.qrcode.QRCodeWriter().encode(
+                text, com.google.zxing.BarcodeFormat.QR_CODE, px, px
+            )
+            val w = m.width; val h = m.height
+            val argb = IntArray(w * h)
+            for (y in 0 until h) for (x in 0 until w) {
+                argb[y * w + x] = if (m.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+            }
+            android.graphics.Bitmap.createBitmap(argb, w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        }.getOrNull()
+    }
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = "QR",
+            modifier = modifier.size(200.dp).clip(RoundedCornerShape(10.dp))
+        )
+    }
+}

@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -170,8 +172,6 @@ internal class PlayerState(initial: PlayTarget) {
     var groupSel by mutableIntStateOf(0)
     var listLoading by mutableStateOf(false)
     var digits by mutableStateOf("")
-    var helpOpen by mutableStateOf(false)
-    var helpSel by mutableIntStateOf(1)
     var lastOkUp by mutableStateOf(0L)
     var histOpen by mutableStateOf(false)
     var histSel by mutableIntStateOf(0)
@@ -255,7 +255,7 @@ fun PlayerOverlay(
     }
     DisposableEffect(Unit) { onDispose { flushWatch() } }
     // кольцо выхода показываем, только если долгий BACK реально закроет приложение
-    val canLongExit = active && !osdHidden && !helpOpen && !favOpen && !histOpen &&
+    val canLongExit = active && !osdHidden && !favOpen && !histOpen &&
         detailProg == null && !listOpen && !seekOpen && !osd && archiveProg == null && !BackHub.exitHint
     LaunchedEffect(canLongExit) { BackHub.canExit = canLongExit }
     DisposableEffect(Unit) { onDispose { BackHub.canExit = false } }
@@ -450,7 +450,8 @@ fun PlayerOverlay(
     /** «Избранное»: чаще всего просматриваемые каналы (до 10) — панель в стиле недавних. */
     fun openFavs() {
         scope.launch {
-            val items = model.favoritesList()
+            val items = model.favoritesList().take(10)
+            android.util.Log.i("drtsTV", "favorites: n=${items.size}")
             if (items.isEmpty()) return@launch
             favItems = items
             favSel = items.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
@@ -476,7 +477,11 @@ fun PlayerOverlay(
             "guide" -> onOpenGuide()
             "historyUp" -> historyBrowse(-1)
             "historyDown" -> historyBrowse(1)
-            "info" -> { osd = true; osdTick += 1 }
+            "info", "ok" -> { osd = !osd; osdTick += 1 }
+            "detail" -> {
+                val p0 = curProg
+                if (p0 != null) { detailProg = p0; detailFresh = true } else { osd = true; osdTick += 1 }
+            }
         }
     }
 
@@ -705,7 +710,6 @@ fun PlayerOverlay(
     DisposableEffect(Unit) {
         val token = BackHub.push {
             when {
-                helpOpen -> helpOpen = false
                 favOpen -> { favOpen = false; favJob?.cancel() }
                 histOpen -> { histOpen = false; histJob?.cancel() }
                 detailProg != null -> detailProg = null
@@ -742,7 +746,7 @@ fun PlayerOverlay(
     LaunchedEffect(seekOpen, seekTick) {
         if (!seekOpen) return@LaunchedEffect
         delay(15_000)
-        if (seekOpen) { seekOpen = false; osdTick += 1 }
+        if (seekOpen) { seekOpen = false; osd = false }
     }
 
     // автоскрытие OSD
@@ -815,26 +819,6 @@ fun PlayerOverlay(
                     return@onPreviewKeyEvent true
                 }
                 if (BackHub.exitHint && ev.type == KeyEventType.KeyDown) BackHub.clearExitHint()
-                // открыта подсказка по кнопкам — ←→ переключают пункты, OK активирует, остальное игнорируем
-                if (helpOpen) {
-                    if (ev.type == KeyEventType.KeyDown) {
-                        val n = helpFlat(model.binds).size
-                        when (code) {
-                            // ↑↓ — по пунктам справки (и дальше на кнопки внизу)
-                            KeyEvent.KEYCODE_DPAD_UP -> helpSel = if (helpSel > 0) helpSel - 1 else n + 1
-                            KeyEvent.KEYCODE_DPAD_DOWN -> helpSel = if (helpSel < n + 1) helpSel + 1 else 0
-                            // ◄ — «Параметры», ► — «Закрыть»
-                            // «Закрыть» в центре, «Параметры» справа: ◄ — закрыть, ► — параметры
-                            KeyEvent.KEYCODE_DPAD_LEFT -> helpSel = n
-                            KeyEvent.KEYCODE_DPAD_RIGHT -> helpSel = n + 1
-                            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
-                                if (helpSel == n + 1) { helpOpen = false; onOpenSettings() }
-                                else if (helpSel == n) helpOpen = false
-                            }
-                        }
-                    }
-                    return@onPreviewKeyEvent true
-                }
                 // открыта карточка описания — ↑↓ прокручивают, OK закрывает (по отпусканию)
                 if (detailProg != null) {
                     if (ev.type == KeyEventType.KeyDown) {
@@ -853,9 +837,11 @@ fun PlayerOverlay(
                     if (ev.type == KeyEventType.KeyDown) load(channel, archiveProg)
                     return@onPreviewKeyEvent true
                 }
-                // длинное OK — описание передачи (карточка появляется во время удержания),
-                // короткое — показать/скрыть OSD
+                // OK: короткое — плашка канала, долгое — описание передачи.
+                // Что назначено — настраивается в «Настройки → Управление» (действия «Инфо канала», «Описание передачи»)
                 if (isOk && !listOpen && !favOpen && !histOpen) {
+                    val sAct = model.bindFor("ok", false)
+                    val lAct = model.bindFor("ok", true)
                     val rc = ev.nativeKeyEvent.repeatCount
                     if (ev.type == KeyEventType.KeyDown) {
                         if (rc == 0) {
@@ -863,18 +849,16 @@ fun PlayerOverlay(
                             // длинное OK (описание) — только в чистом плеере, без плашки OSD
                             centerLongFired = false
                             holdJob?.cancel()
-                            if (!osd) {
-                            HoldRing.show("info", 1800)
-                            holdJob = scope.launch {
-                                delay(900)
-                                if (!centerLongFired) {
-                                    centerLongFired = true
-                                    HoldRing.hide()
-                                    val p0 = curProg
-                                    if (p0 != null) { detailProg = p0; detailFresh = true }
-                                    else osd = true   // описания нет — простая плашка канала
+                            if (lAct != null && !osd) {
+                                HoldRing.show(lAct, 1800)
+                                holdJob = scope.launch {
+                                    delay(900)
+                                    if (!centerLongFired) {
+                                        centerLongFired = true
+                                        HoldRing.hide()
+                                        runAction(lAct)
+                                    }
                                 }
-                            }
                             }
                         }
                         return@onPreviewKeyEvent true
@@ -883,31 +867,36 @@ fun PlayerOverlay(
                         HoldRing.hide()
                         val held = centerLongFired
                         centerLongFired = false
-                        if (!held) {
-                            val t = ev.nativeKeyEvent.eventTime
-                            if (lastOkUp != 0L && t - lastOkUp in 0..450) {
-                                // двойное OK — подсказка по кнопкам пульта с пунктом «Параметры»;
-                                // одиночное нажатие ещё не успело показать OSD
-                                lastOkUp = 0L
-                                okJob?.cancel(); okJob = null
-                                helpSel = 0
-                                helpOpen = true
-                            } else {
-                                lastOkUp = t
-                                okJob?.cancel()
-                                okJob = scope.launch {
-                                    delay(430)
+                        if (!held && sAct != null) {
+                            if (sAct == "ok") {
+                                val t = ev.nativeKeyEvent.eventTime
+                                if (lastOkUp != 0L && t - lastOkUp in 0..450) {
+                                    // двойное OK — сразу в настройки (справка теперь внутри настроек)
                                     lastOkUp = 0L
-                                    osd = !osd
+                                    okJob?.cancel(); okJob = null
+                                    onOpenSettings()
+                                } else {
+                                    lastOkUp = t
+                                    okJob?.cancel()
+                                    okJob = scope.launch {
+                                        delay(430)
+                                        lastOkUp = 0L
+                                        osd = !osd
+                                    }
                                 }
-                            }
+                            } else runAction(sAct)
                         }
                         return@onPreviewKeyEvent true
                     }
                 }
-                // любое нажатие, кроме ▲, скрывает инфо-плашку канала
+                // любое нажатие, кроме ▲, скрывает инфо-плашку канала;
+                // ◄ / ► из инфо-плашки переключают на плашку перемотки
                 if (osd && ev.type == KeyEventType.KeyDown && code != KeyEvent.KEYCODE_DPAD_UP) {
                     osd = false
+                    if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                        seekOpen = true; seekTick += 1
+                        return@onPreviewKeyEvent true
+                    }
                 }
                 // ---------- быстрый список: каналы / группы ----------
                 if (listOpen) {
@@ -982,8 +971,8 @@ fun PlayerOverlay(
                     favJob?.cancel()
                     favJob = scope.launch { delay(7000); if (favOpen) favOpen = false }
                     when (code) {
-                        KeyEvent.KEYCODE_DPAD_UP -> favSel = (favSel - 1).coerceAtLeast(0)
-                        KeyEvent.KEYCODE_DPAD_DOWN -> favSel = (favSel + 1).coerceAtMost((favItems.size - 1).coerceAtLeast(0))
+                        KeyEvent.KEYCODE_DPAD_UP -> favSel = (favSel - 1).coerceIn(0, (favItems.size - 1).coerceAtLeast(0))
+                        KeyEvent.KEYCODE_DPAD_DOWN -> favSel = (favSel + 1).coerceIn(0, (favItems.size - 1).coerceAtLeast(0))
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
                             val ch = favItems.getOrNull(favSel)
                             favOpen = false
@@ -1008,9 +997,12 @@ fun PlayerOverlay(
                     else -> null
                 }
                 if (kname != null) {
-                    // ▲ при открытой плашке информации — плашка перемотки (закреплено, держится до BACK)
+                    // ▲ при открытой плашке информации — подробное описание передачи
                     if (kname == "up" && osd) {
-                        if (ev.type == KeyEventType.KeyDown) { seekOpen = true; seekTick += 1; osdTick += 1 }
+                        if (ev.type == KeyEventType.KeyDown) {
+                            val p0 = curProg
+                            if (p0 != null) { osd = false; detailProg = p0; detailFresh = true } else osdTick += 1
+                        }
                         return@onPreviewKeyEvent true
                     }
                     val sAct = model.bindFor(kname, false)
@@ -1048,10 +1040,10 @@ fun PlayerOverlay(
 
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
 
-                // UP при открытой плашке информации (если ▲ переназначили) — всё равно плашка перемотки
+                // UP при открытой плашке информации (если ▲ переназначили) — подробное описание передачи
                 if (code == KeyEvent.KEYCODE_DPAD_UP && osd) {
-                    seekOpen = true
-                    seekTick += 1
+                    val p0 = curProg
+                    if (p0 != null) { osd = false; detailProg = p0; detailFresh = true }
                     return@onPreviewKeyEvent true
                 }
 
@@ -1112,7 +1104,7 @@ fun PlayerOverlay(
         }
 
         // любое меню/окно/уход в гид — все плашки информации скрыты
-        val menusOpen = !active || osdHidden || listOpen || helpOpen || histOpen || favOpen || detailProg != null || BackHub.exitHint
+        val menusOpen = !active || osdHidden || listOpen || histOpen || favOpen || detailProg != null || BackHub.exitHint
 
         // ---------- ожидание потока (загрузка/буферизация) ----------
         if (buffering && !menusOpen && error == null) {
@@ -1164,41 +1156,12 @@ fun PlayerOverlay(
             detailProg?.let { prog -> ProgramDetailDialog(prog, channel.name, now, detailScroll, model.osdAlpha) }
         }
 
-        // двойное OK — подсказка по кнопкам пульта (в стиле OSD-плашек) + вход в параметры
-        FadePanel(visible = helpOpen, duration = 200) {
-            Box(Modifier.fillMaxSize()) {
-                RemoteHelpOverlay(model.osdAlpha, helpSel, model.binds)
-                val hn = helpFlat(model.binds).size
-                Row(
-                    Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // «Закрыть» — точно по центру экрана, «Параметры» (только иконка) — справа от неё
-                    Spacer(Modifier.width(46.dp))
-                    HelpChip("Закрыть", helpSel == hn)
-                    Text(
-                        "⚙",
-                        color = if (helpSel == hn + 1) C.OnAccent else C.Text,
-                        fontSize = 18.sp,
-                        modifier = Modifier
-                            .width(46.dp)
-                            .clip(Ui.shape(12.dp))
-                            .background(if (helpSel == hn + 1) C.Accent else C.Panel)
-                            .border(1.dp, if (helpSel == hn + 1) C.Accent else C.Border, Ui.shape(12.dp))
-                            .padding(vertical = 10.dp),
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-                }
-            }
-        }
-
         // ↑↓ — карточки истории каналов: текущий по центру, новее — сверху, старее — снизу.
         // «Избранное» (долгое ►) — в том же стиле, по статистике просмотров.
         val cardsOpen = histOpen || favOpen
         val cardsItems = if (favOpen) favItems else histItems
         val cardsProgs = if (favOpen) favProgs else histProgs
-        val cardsSel = if (favOpen) favSel else histSel
+        val cardsSel = (if (favOpen) favSel else histSel).coerceIn(0, (cardsItems.size - 1).coerceAtLeast(0))
         if (cardsOpen && cardsItems.isNotEmpty()) {
             val itemH = 88.dp
             Box(
@@ -1225,12 +1188,15 @@ fun PlayerOverlay(
                     )
                 }
                 Box(Modifier.fillMaxSize().padding(top = 74.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.height(itemH * 5), contentAlignment = Alignment.TopCenter) {
-                    Column(
-                        Modifier.offset(y = itemH * (2 - cardsSel) + 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        cardsItems.forEachIndexed { i, ch ->
+                Box(Modifier.height(itemH * 5).clipToBounds(), contentAlignment = Alignment.TopCenter) {
+                    // только окно из 5 карточек вокруг выбранной: выбрать «за пределами» нельзя
+                    val win = 5
+                    val n = cardsItems.size
+                    val s0 = (cardsSel - 2).coerceIn(0, (n - win).coerceAtLeast(0))
+                    val s1 = (s0 + win).coerceAtMost(n)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (i in s0 until s1) {
+                            val ch = cardsItems[i]
                             val sel = i == cardsSel
                             Row(
                                 Modifier.width(460.dp).height(itemH - 8.dp)
@@ -1350,16 +1316,15 @@ fun PlayerOverlay(
             )
         }
 
-        // значок «архив» — только иконка 38×38 в правом нижнем углу (значок обновления телепрограммы встаёт левее на той же линии)
+        // значок «архив» — иконка 36 dp в круглой маске (как у значка обновления), в правом нижнем углу
         if (archiveProg != null && !menusOpen && !osd && !seekOpen) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
                 Box(
                     Modifier
-                        .padding(end = 22.dp, bottom = 18.dp)
-                        .size(38.dp)
-                        .clip(Ui.shape(11.dp))
-                        .background(Color(0xFF101A26).copy(alpha = 0.43f * model.osdAlpha))
-                        .border(1.dp, Color(0xFF3EA6FF).copy(alpha = 0.25f), Ui.shape(11.dp)),
+                        .padding(end = 22.dp, bottom = 19.dp)
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF15181C).copy(alpha = 0.50f * model.osdAlpha)),
                     contentAlignment = Alignment.Center
                 ) {
                     ArchiveIcon(20.dp, Color(0xFF7CC4FF))
@@ -1512,8 +1477,16 @@ private fun PlayerOsdPanel(
                     }
                 }
                 Spacer(Modifier.width(16.dp))
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(fmtTime(now), color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                val leftMs = when {
+                    archiveProg != null -> (archDur - archPos).coerceAtLeast(0L)
+                    curProg != null -> (curProg.end - now).coerceAtLeast(0L)
+                    else -> null
+                }
+                if (leftMs != null) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("осталось", color = C.Text2, fontSize = 12.sp)
+                        Text(fmtDur(leftMs), color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
         }
@@ -1555,7 +1528,24 @@ private fun SeekPanel(
             Modifier.tvPanelBg(osdA),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Logo(channel.logo, 56.dp)
+            // play|pause (OK) — слева, на месте логотипа канала
+            Box(
+                Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(if (playingNow) C.PanelHi else C.Accent)
+                    .border(2.dp, C.Accent, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (playingNow) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(Modifier.width(5.dp).height(20.dp).clip(Ui.shape(2.dp)).background(C.Accent))
+                        Box(Modifier.width(5.dp).height(20.dp).clip(Ui.shape(2.dp)).background(C.Accent))
+                    }
+                } else {
+                    Text("▶", color = Color(0xFF06121F), fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                }
+            }
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1580,11 +1570,28 @@ private fun SeekPanel(
                         )
                     }
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
+                // полоса перемотки — как была раньше
                 Box(Modifier.fillMaxWidth().height(6.dp).clip(Ui.shape(3.dp)).background(C.Border)) {
                     Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(C.Accent))
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
+                // временные метки линии: текущая позиция — название — конец передачи
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val posNow = if (arc != null) arc.start + archPos else now
+                    val endT = if (arc != null) arc.end else curProg?.end
+                    Text(fmtTime(posNow), color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        arc?.title ?: curProg?.title ?: "",
+                        color = C.Text2, fontSize = 14.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    if (endT != null) Text(fmtTime(endT), color = C.Text2, fontSize = 14.sp)
+                }
+                Spacer(Modifier.height(5.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     // подсказки направления — всегда: ◄ назад, ► вперёд (шаг настраивается в «Управление»)
                     Text("◄ −$stepSec с", color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -1594,45 +1601,12 @@ private fun SeekPanel(
                     if (arc == null) {
                         Text("ЭФИР", color = C.Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(14.dp))
+                    } else {
+                        Text(
+                            "осталось ${fmtDur((total - archPos).coerceAtLeast(0L))}",
+                            color = C.Text2, fontSize = 13.sp
+                        )
                     }
-                    Text(
-                        arc?.title ?: curProg?.title ?: "",
-                        color = C.Text2, fontSize = 14.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-            Spacer(Modifier.width(16.dp))
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    if (arc != null) "${fmtTime(arc.start + archPos)}"
-                    else fmtTime(now),
-                    color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Medium
-                )
-                Text(
-                    if (arc != null) "осталось ${fmtDur((total - archPos).coerceAtLeast(0L))}"
-                    else (curProg?.let { "${fmtTime(it.start)} — ${fmtTime(it.end)}" } ?: ""),
-                    color = C.Text2, fontSize = 13.sp
-                )
-            }
-            Spacer(Modifier.width(18.dp))
-            // круглая кнопка пауза/плей (OK): играет — контур, на паузе — залита акцентом
-            Box(
-                Modifier
-                    .size(56.dp)
-                    .clip(Ui.shape(999.dp))
-                    .background(if (playingNow) C.PanelHi else C.Accent)
-                    .border(2.dp, C.Accent, Ui.shape(999.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                if (playingNow) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Box(Modifier.width(5.dp).height(20.dp).clip(Ui.shape(2.dp)).background(C.Accent))
-                        Box(Modifier.width(5.dp).height(20.dp).clip(Ui.shape(2.dp)).background(C.Accent))
-                    }
-                } else {
-                    Text("▶", color = Color(0xFF06121F), fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -1905,22 +1879,6 @@ val descPanel: @Composable androidx.compose.foundation.layout.RowScope.() -> Uni
             if (listLeft) listPanel() else descPanel()
             if (listLeft) descPanel() else listPanel()
         }
-}
-
-/** Кнопка-плашка в подсказке по кнопкам пульта. */
-@Composable
-private fun HelpChip(text: String, focused: Boolean) {
-    Text(
-        text,
-        color = if (focused) C.OnAccent else C.Text,
-        fontSize = 16.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier
-            .clip(Ui.shape(12.dp))
-            .background(if (focused) C.Accent else C.Panel)
-            .border(1.dp, if (focused) C.Accent else C.Border, Ui.shape(12.dp))
-            .padding(horizontal = 22.dp, vertical = 10.dp)
-    )
 }
 
 private fun fmtDur(ms: Long): String {

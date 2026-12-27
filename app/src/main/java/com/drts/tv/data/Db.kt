@@ -415,18 +415,38 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         db.delete("programs_new", null, null)
     }
 
-    /** Атомарно заменяет старую программу новой из programs_new. */
+    /** Атомарно заменяет программу в диапазоне новой программы; более старые передачи (архив) остаются. */
     fun swapPrograms(playlistId: Long) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.delete(
-                "programs", "channel_id IN (SELECT id FROM channels WHERE playlist_id=?)",
-                arrayOf(playlistId.toString())
-            )
+            val cutoff = db.rawQuery("SELECT MIN(start_utc) FROM programs_new", null).use { c ->
+                if (c.moveToNext() && !c.isNull(0)) c.getLong(0) else Long.MIN_VALUE
+            }
+            if (cutoff == Long.MIN_VALUE) {
+                db.delete(
+                    "programs", "channel_id IN (SELECT id FROM channels WHERE playlist_id=?)",
+                    arrayOf(playlistId.toString())
+                )
+            } else {
+                // старые передачи до начала нового расписания не трогаем — иначе каждый
+                // рефреш EPG стирал бы историю и листать назад было бы некуда
+                db.delete(
+                    "programs",
+                    "channel_id IN (SELECT id FROM channels WHERE playlist_id=?) AND start_utc >= ?",
+                    arrayOf(playlistId.toString(), cutoff.toString())
+                )
+            }
             db.execSQL(
                 "INSERT INTO programs(channel_id, start_utc, end_utc, title, desc) " +
                     "SELECT channel_id, start_utc, end_utc, title, desc FROM programs_new"
+            )
+            // старьё глубже 14 суток (архив максимум 7 дн., гид — 3 сут.) чистим, чтобы БД не росла вечно
+            val keepFrom = System.currentTimeMillis() - 14L * 86_400_000L
+            db.delete(
+                "programs",
+                "channel_id IN (SELECT id FROM channels WHERE playlist_id=?) AND end_utc < ?",
+                arrayOf(playlistId.toString(), keepFrom.toString())
             )
             db.delete("programs_new", null, null)
             db.setTransactionSuccessful()
@@ -465,6 +485,77 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
     }
 
     /** Предыдущая передача канала до времени before (переход в начало архива). */
+        /** Разово склеивает дубли-обрывки телепрограммы в уже загруженной базе.
+     *  Потоково: в памяти только текущая группа и список склеек (тысячи), а не все 200+ тыс. передач. */
+    fun mergeAdjacentPrograms(): Int {
+        val re = Regex("[^a-zа-я0-9]")
+        fun key(t: String) = re.replace(t.lowercase().replace("ё", "е"), "")
+        val db = writableDatabase
+        runCatching { db.execSQL("DROP TABLE IF EXISTS programs_m") }
+        val del = ArrayList<Long>()
+        val updSE = ArrayList<LongArray>()   // rowid, start, end
+        val updDesc = ArrayList<String>()
+        var total = 0
+        var merged = 0
+        var has = false
+        var gRow = -1L
+        var cCh = -1L; var cS = 0L; var cE = 0L
+        var cK = ""; var cD = ""
+        var gMerged = false
+        fun closeGroup() {
+            if (!has) return
+            if (gMerged) {
+                updSE += longArrayOf(gRow, cS, cE)
+                updDesc += cD
+            }
+            has = false
+        }
+        db.rawQuery(
+            "SELECT rowid, channel_id, start_utc, end_utc, title, desc FROM programs ORDER BY channel_id, start_utc",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                total += 1
+                val rid = c.getLong(0)
+                val ch = c.getLong(1); val st = c.getLong(2); val en = c.getLong(3)
+                val t = c.getString(4) ?: ""; val d = c.getString(5) ?: ""
+                val k = key(t)
+                if (has && cCh == ch && cK == k && st <= cE + 60_000L && st >= cE - 120_000L &&
+                    minOf(cE - cS, en - st) <= 15 * 60_000L
+                ) {
+                    if (st < cS) cS = st
+                    if (en > cE) cE = en
+                    if (d.length > cD.length) cD = d
+                    del += rid
+                    gMerged = true
+                    merged += 1
+                } else {
+                    closeGroup()
+                    gRow = rid; cCh = ch; cS = st; cE = en; cK = k; cD = d; has = true; gMerged = false
+                }
+            }
+        }
+        closeGroup()
+        if (merged == 0) return 0
+        db.beginTransaction()
+        try {
+            del.forEach { rid ->
+                db.execSQL("DELETE FROM programs WHERE rowid=?", arrayOf(rid.toString()))
+            }
+            updSE.forEachIndexed { idx, a ->
+                db.execSQL(
+                    "UPDATE programs SET start_utc=?, end_utc=?, desc=? WHERE rowid=?",
+                    arrayOf(a[1].toString(), a[2].toString(), updDesc[idx], a[0].toString())
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        android.util.Log.i("drtsTV", "epg merge: total=$total merged=$merged")
+        return merged
+    }
+
     fun prevProgram(channelId: Long, before: Long): Program? {
         readableDatabase.rawQuery(
             "SELECT channel_id, start_utc, end_utc, title, desc FROM programs " +

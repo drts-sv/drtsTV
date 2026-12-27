@@ -174,6 +174,22 @@ object Epg {
             }
         }
 
+        // EPG-источник отдаёт одну передачу кусками: запись «на 1 минуту» с тем же названием
+        // рядом с полной записью. Склеиваем такие соседние куски в одну передачу.
+        class Pending(val key: String, val title: String, var start: Long, var end: Long, var desc: String)
+        val pending = HashMap<String, Pending>()
+
+        fun emit(key: String, p: Pending) {
+            if (p.end <= from || p.start >= to) return
+            val ids = mapping?.get(key) ?: return
+            if (ids.isEmpty()) return
+            ids.forEach { cid ->
+                batch += Program(cid, p.start, p.end, p.title, p.desc)
+                matched += cid
+            }
+            flush()
+        }
+
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
                 XmlPullParser.START_TAG -> when (parser.name) {
@@ -218,23 +234,32 @@ object Epg {
                     "title" -> inTitle = false
                     "desc" -> inDesc = false
                     "programme" -> {
-                        if (progStart > 0 && progEnd > progStart && progEnd > from && progStart < to && progChannel.isNotBlank()) {
-                            val ids = mapping?.get(progChannel)
-                            if (ids != null && ids.isNotEmpty()) {
-                                val title = progTitles.joinToString(" ").trim()
-                                val desc = progDescs.joinToString(" ").trim()
-                                ids.forEach { cid ->
-                                    batch += Program(cid, progStart, progEnd, title, desc)
-                                    matched += cid
-                                }
-                                flush()
+                        if (progStart > 0 && progEnd > progStart && progChannel.isNotBlank() &&
+                            mapping?.containsKey(progChannel) == true) {
+                            val title = progTitles.joinToString(" ").trim()
+                            val desc = progDescs.joinToString(" ").trim()
+                            val key = normName(title)
+                            val prev = pending[progChannel]
+                            val adjacent = prev != null && key == prev.key &&
+                                progStart <= prev.end + 60_000L && progStart >= prev.end - 120_000L &&
+                                minOf(prev.end - prev.start, progEnd - progStart) <= 15 * 60_000L
+                            if (adjacent && prev != null) {
+                                if (progStart < prev.start) prev.start = progStart
+                                if (progEnd > prev.end) prev.end = progEnd
+                                if (desc.length > prev.desc.length) prev.desc = desc
+                            } else {
+                                if (prev != null) emit(progChannel, prev)
+                                pending[progChannel] = Pending(key, title, progStart, progEnd, desc)
                             }
+                            flush()
                         }
                     }
                 }
             }
             event = parser.next()
         }
+        pending.forEach { (k, p) -> emit(k, p) }
+        pending.clear()
         if (batch.isNotEmpty()) { insert(batch); total += batch.size; onProgress(total) }
         if (icons.isNotEmpty()) {
             try { db.fillLogos(icons) } catch (e: Exception) { android.util.Log.w("drtsTV", "logos: ${e.message}") }

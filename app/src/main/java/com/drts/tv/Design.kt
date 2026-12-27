@@ -124,6 +124,16 @@ fun fmtDate(ms: Long): String = dateFmt.get()!!.format(Date(ms))
 
 fun fmtTimeRange(start: Long, end: Long): String = "${fmtTime(start)} – ${fmtTime(end)}"
 
+fun dayStart(ms: Long): Long {
+    val cal = java.util.Calendar.getInstance()
+    cal.timeInMillis = ms
+    cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+    cal.set(java.util.Calendar.MINUTE, 0)
+    cal.set(java.util.Calendar.SECOND, 0)
+    cal.set(java.util.Calendar.MILLISECOND, 0)
+    return cal.timeInMillis
+}
+
 fun hourFloor(ms: Long): Long {
     val cal = java.util.Calendar.getInstance()
     cal.timeInMillis = ms

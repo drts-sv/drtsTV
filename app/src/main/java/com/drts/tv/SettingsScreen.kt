@@ -95,20 +95,22 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
         "Оформление" to "часы, прозрачность, акцент",
         "Плеер" to "перемотка, буфер, кадр",
         "Управление" to "кнопки пульта",
+        "Бэкап" to "сохранить, восстановить",
         "О программе" to "версия, автор, лицензии",
         "Помощь" to "подсказка по кнопкам",
     )
     val rows: List<String> = when (section) {
-        0 -> listOf("pl", "add", "epg", "period", "autostart", "editor", "check", "backup", "restore", "stats")
+        0 -> listOf("pl", "add", "epg", "period", "autostart", "editor", "check", "stats")
         1 -> listOf("theme", "clock", "osd", "glass", "accent", "panels")
         2 -> listOf("seek", "buf", "adapt", "frame")
-        3 -> BIND_ACTIONS.map { "bind_" + it.key }
-        4 -> listOf("ab_ver", "ab_author", "ab_gh", "ab_lic")
+        3 -> listOf("scheme") + BIND_ACTIONS.map { "bind_" + it.key }
+        4 -> listOf("backup", "restore")
+        5 -> listOf("ab_ver", "ab_author", "ab_gh", "ab_lic")
         else -> listOf("help")
     }
     // строки-параметры: OK делает параметр активным, ◄► меняют значение, OK сохраняет
     fun isParamRow(r: String): Boolean =
-        r.startsWith("bind_") || r in listOf("seek", "buf", "adapt", "period", "autostart", "osd", "glass", "frame", "accent", "theme", "panels", "pl", "epg")
+        r.startsWith("bind_") || r in listOf("seek", "buf", "adapt", "period", "autostart", "osd", "glass", "frame", "accent", "theme", "panels", "pl", "epg", "scheme")
 
     // ---------- проверка каналов: состояние живёт здесь, окно только рисует ----------
     val chScope = rememberCoroutineScope()
@@ -193,6 +195,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
             r == "accent" -> model.cycleAccent(dir)
             r == "panels" -> model.cyclePanels(dir)
             r == "seek" -> model.cycleSeek(dir)
+            r == "scheme" -> model.cycleRemote(dir)
         }
     }
 
@@ -383,7 +386,10 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                 // OK, которым только что открыли окно: его KeyUp приходит уже внутрь окна и
                 // clickable срабатывает без нажатия (окно тут же закрывается) — глотаем «хвост»
                 if (okKey && now < okLock) return@onPreviewKeyEvent true
-                if (showHelp) return@onPreviewKeyEvent false
+                if (showHelp) {
+                    if (ev.type == KeyEventType.KeyDown && okKey) showHelp = false
+                    return@onPreviewKeyEvent true
+                }
                 if (win != null) {
                     // своё окно с полем ввода — там работает обычный Compose-фокус
                     if (win == "epg_custom" || win == "pl_tag") return@onPreviewKeyEvent false
@@ -544,7 +550,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                             SettingCard(
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[1]),
                                 title = "Добавить плейлист…",
-                                hint = "файл .m3u/.m3u8 или ссылка (вставка из буфера, мастер по частям)",
+                                hint = "файл .m3u/.m3u8, ссылка или ввод с телефона по QR",
                                 focused = !inRail && row == 1,
                                 trailing = "OK",
                             )
@@ -612,33 +618,12 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                             )
 
                             Spacer(Modifier.height(12.dp))
-                            GroupTitle("Бэкап")
-                            SettingCard(
-                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[7]),
-                                title = "Сохранить бэкап настроек в файл",
-                                hint = backupMsg.ifBlank {
-                                    "все настройки, плейлист с EPG, кнопки и статистика → backupДДММГГ.json в папке приложения"
-                                },
-                                focused = !inRail && row == 7,
-                                trailing = "OK",
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            SettingCard(
-                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[8]),
-                                title = "Восстановить из бэкапа…",
-                                hint = restoreMsg.ifBlank {
-                                    "выбрать файл backup*.json и вернуть настройки, плейлисты и статистику (приложение перезапустится)"
-                                },
-                                focused = !inRail && row == 8,
-                                trailing = "OK",
-                            )
-                            Spacer(Modifier.height(12.dp))
                             GroupTitle("Статистика")
                             SettingCard(
-                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[9]),
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[7]),
                                 title = "Статистика просмотров и сбоев",
                                 hint = "время и сеансы по дням, сбои потоков — спарклайны по каналам",
-                                focused = !inRail && row == 9,
+                                focused = !inRail && row == 7,
                                 trailing = "OK ›",
                             )
                         }
@@ -738,18 +723,27 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                             )
                         }
                         3 -> {
-                            val hl = if (!inRail) bindBtns(model.binds[BIND_ACTIONS.getOrNull(row)?.key]) else emptySet()
+                            val hl = if (!inRail) bindBtns(model.binds[BIND_ACTIONS.getOrNull(row - 1)?.key]) else emptySet()
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                                 Column(Modifier.weight(1f)) {
+                                    SettingCard(
+                                        modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
+                                        title = "Схема пульта",
+                                        hint = "как выглядит пульт в подсказке: Mi TV, Xiaomi с цифрами, Google TV, Google TV с цифрами",
+                                        focused = !inRail && row == 0,
+                                        active = !inRail && row == 0 && param,
+                                        trailing = "◄ " + REMOTE_PRESETS[model.remotePreset].name + " ►",
+                                    )
+                                    Spacer(Modifier.height(12.dp))
                                     GroupTitle("Кнопки плеера")
                                     BIND_ACTIONS.forEachIndexed { i, a ->
                                         if (i > 0) Spacer(Modifier.height(8.dp))
                                         SettingCard(
-                                            modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[i]),
+                                            modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[i + 1]),
                                             title = a.label,
                                             hint = a.hint,
-                                            focused = !inRail && row == i,
-                                            active = !inRail && row == i && param,
+                                            focused = !inRail && row == i + 1,
+                                            active = !inRail && row == i + 1 && param,
                                             trailing = "◄ " + model.bindLabel(a.key) + " ►",
                                         )
                                     }
@@ -763,11 +757,33 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                 // схема пульта, как в справке: подсвечивается кнопка выбранной привязки
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(132.dp)) {
                                     GroupTitle("Пульт")
-                                    RemoteScheme(hl)
+                                    RemoteScheme(hl, REMOTE_PRESETS[model.remotePreset])
                                 }
                             }
                         }
                         4 -> {
+                            GroupTitle("Бэкап")
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
+                                title = "Сохранить бэкап настроек в файл",
+                                hint = backupMsg.ifBlank {
+                                    "все настройки, плейлист с EPG, кнопки и статистика → backupДДММГГ.json в папке приложения"
+                                },
+                                focused = !inRail && row == 0,
+                                trailing = "OK",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[1]),
+                                title = "Восстановить из бэкапа…",
+                                hint = restoreMsg.ifBlank {
+                                    "выбрать файл backup*.json и вернуть настройки, плейлисты и статистику (приложение перезапустится)"
+                                },
+                                focused = !inRail && row == 1,
+                                trailing = "OK",
+                            )
+                        }
+                        5 -> {
                             GroupTitle("drtsTV")
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 androidx.compose.foundation.Image(
@@ -815,7 +831,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                             SettingCard(
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
                                 title = "Кнопки пульта в плеере и в гиде",
-                                hint = "OK / BACK / ▲▼ / ◄► — полная подсказка",
+                                hint = "все действия: OK, двойное OK, ◄►, ▲▼, BACK — открыть подсказку",
                                 focused = !inRail && row == 0,
                                 trailing = "OK",
                             )
@@ -850,7 +866,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
             "clock" -> ClockWindow(model = model, sel = winSel)
             "lic" -> LicWindow()
         }
-        if (showHelp) RemoteHelpOverlay(model.osdAlpha)
+        if (showHelp) RemoteHelpOverlay(model.osdAlpha, preset = REMOTE_PRESETS[model.remotePreset])
     }
 }
 
