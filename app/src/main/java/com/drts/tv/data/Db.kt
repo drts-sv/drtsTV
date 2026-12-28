@@ -376,6 +376,15 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         ).use { c -> return if (c.moveToNext()) c.getInt(0) else 0 }
     }
 
+    /** Сколько передач ещё актуальны (конец в будущем) — «источник дал свежую программу». */
+    fun livePrograms(playlistId: Long, now: Long = System.currentTimeMillis()): Int {
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM programs p JOIN channels c ON c.id=p.channel_id " +
+                "WHERE c.playlist_id=? AND p.end_utc>?",
+            arrayOf(playlistId.toString(), now.toString())
+        ).use { c -> return if (c.moveToNext()) c.getInt(0) else 0 }
+    }
+
     /** Логотипы из EPG: пишем только тем каналам, у которых логотипа ещё нет. */
     fun fillLogos(map: Map<Long, String>) {
         if (map.isEmpty()) return

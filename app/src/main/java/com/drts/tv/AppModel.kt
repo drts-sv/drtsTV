@@ -931,27 +931,68 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
             epgStage = if (auto) "Телепрограмма: проверка обновления…" else "Телепрограмма: загрузка…"
             epgPercent = 0
             try {
-                val url = epgUrlFor(pl)
-                val lm0 = prefs.getString("epg_lm", null)
-                val et0 = prefs.getString("epg_etag", null)
-                val cond = auto && prefs.getString("epg_lm_url", "") == url &&
-                    !(lm0.isNullOrBlank() && et0.isNullOrBlank())
-                val n = withContext(Dispatchers.IO) {
-                    Sync.syncEpg(app, pl.copy(epgUrl = url), if (cond) lm0 else null, if (cond) et0 else null) { st ->
-                        scope.launch(Dispatchers.Main) {
-                            epgStage = st
-                            Regex("(\\d+)%").find(st)?.let { epgPercent = it.groupValues[1].toInt().coerceIn(0, 100) }
+                val curUrl = epgUrlFor(pl)
+                // Сначала пробуем выбранный источник. Если в нём нет актуальной программы
+                // (пусто или все передачи уже закончились) — перебираем остальные источники
+                // и берём тот, где программ больше всего.
+                var accepted = false
+                var lastUrl = ""
+                var bestKey: String? = null
+                var bestUrl = ""
+                var bestProg = -1
+                var bestLive = 0
+                val cands = mutableListOf<Pair<String, String?>>(curUrl to null)
+                for (s in EPG_SOURCES) if (s.url.isNotEmpty() && s.url != curUrl) cands += s.url to s.key
+                for ((url, key) in cands) {
+                    if (url.isBlank()) continue
+                    val lm0 = prefs.getString("epg_lm", null)
+                    val et0 = prefs.getString("epg_etag", null)
+                    val cond = auto && key == null && prefs.getString("epg_lm_url", "") == url &&
+                        !(lm0.isNullOrBlank() && et0.isNullOrBlank())
+                    val n = try {
+                        withContext(Dispatchers.IO) {
+                            Sync.syncEpg(app, pl.copy(epgUrl = url), if (cond) lm0 else null, if (cond) et0 else null) { st ->
+                                scope.launch(Dispatchers.Main) {
+                                    epgStage = st
+                                    Regex("(\\d+)%").find(st)?.let { epgPercent = it.groupValues[1].toInt().coerceIn(0, 100) }
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        android.util.Log.w("drtsTV", "epg source $url failed: ${e.javaClass.simpleName}: ${e.message}")
+                        continue
+                    }
+                    lastUrl = url
+                    val prog = withContext(Dispatchers.IO) { n ?: db.programCount(pl.id) }
+                    val live = withContext(Dispatchers.IO) { db.livePrograms(pl.id) }
+                    android.util.Log.i("drtsTV", "epg source $url: programs=$prog live=$live")
+                    if (key == null && live > 0) { accepted = true; break }
+                    if (live > 0 && prog > bestProg) { bestProg = prog; bestLive = live; bestUrl = url; bestKey = key }
+                }
+                if (!accepted && bestKey != null) {
+                    epgSource = bestKey
+                    prefs.edit().putString("epg_source", bestKey).putString("epg_applied", bestKey).apply()
+                    if (bestUrl != lastUrl) {
+                        withContext(Dispatchers.IO) {
+                            Sync.syncEpg(app, pl.copy(epgUrl = bestUrl)) { st ->
+                                scope.launch(Dispatchers.Main) {
+                                    epgStage = st
+                                    Regex("(\\d+)%").find(st)?.let { epgPercent = it.groupValues[1].toInt().coerceIn(0, 100) }
+                                }
+                            }
                         }
                     }
+                    epgVersion += 1
+                    android.util.Log.i("drtsTV", "epg: в выбранном источнике нет актуальной программы — взят $bestKey (programs=$bestProg, live=$bestLive)")
+                } else if (!accepted) {
+                    android.util.Log.w("drtsTV", "epg: ни один источник не дал актуальной программы")
                 }
                 val nowUp = System.currentTimeMillis()
                 prefs.edit().putLong("epg_updated_at", nowUp).apply()
                 epgUpdatedAt = nowUp
-                if (n == null) {
-                    android.util.Log.i("drtsTV", "epg: источник не изменился (304) — загрузка пропущена")
-                } else {
+                if (accepted) {
                     epgVersion += 1
-                    android.util.Log.i("drtsTV", "epg refresh ok: programs=$n")
+                    android.util.Log.i("drtsTV", "epg refresh ok: source=$curUrl")
                 }
             } catch (e: Exception) {
                 android.util.Log.w("drtsTV", "epg refresh failed: ${e.javaClass.simpleName}: ${e.message}")
