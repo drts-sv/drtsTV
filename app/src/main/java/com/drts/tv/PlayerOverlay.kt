@@ -1344,7 +1344,7 @@ fun PlayerOverlay(
                 contentAlignment = Alignment.Center
             ) {
                 Column(
-                    Modifier.align(Alignment.TopCenter).width(460.dp).padding(top = 14.dp),
+                    Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(start = 48.dp, end = 48.dp, top = 14.dp),
                     horizontalAlignment = Alignment.Start
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1360,7 +1360,7 @@ fun PlayerOverlay(
                 }
                 if (wl.isEmpty()) {
                     Column(
-                        Modifier.align(Alignment.Center).width(460.dp)
+                        Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 48.dp)
                             .clip(Ui.shape(16.dp))
                             .background(C.Panel.copy(alpha = 0.82f * model.osdAlpha))
                             .border(1.dp, C.Border, Ui.shape(16.dp))
@@ -1393,7 +1393,7 @@ fun PlayerOverlay(
                                     val it = wl[i]
                                     val sel = i == sel0
                                     Row(
-                                        Modifier.width(460.dp).height(itemH - 8.dp)
+                                        Modifier.fillMaxWidth().padding(horizontal = 48.dp).height(itemH - 8.dp)
                                             .clip(Ui.shape(16.dp))
                                             .background(if (sel) C.Accent.copy(alpha = 0.94f) else C.Panel.copy(alpha = 0.72f * model.osdAlpha))
                                             .border(1.dp, if (sel) Color.Transparent else C.Border, Ui.shape(16.dp))
