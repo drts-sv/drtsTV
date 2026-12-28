@@ -12,6 +12,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
@@ -1231,8 +1233,10 @@ private fun EpgWindow(model: AppModel, sel: Int) {
         ) {
             Text("Источник телепрограммы", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(10.dp))
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                EPG_SOURCES.forEachIndexed { i, src ->
+            val st = rememberLazyListState()
+            LaunchedEffect(sel) { st.animateScrollToItem((sel - 1).coerceAtLeast(0)) }
+            LazyColumn(Modifier.weight(1f, fill = false), state = st) {
+                itemsIndexed(EPG_SOURCES) { i, src ->
                     val desc = when {
                         src.key == "custom" && model.epgCustom.isNotBlank() -> model.epgCustom
                         src.key == "playlist" -> model.epgPlaylistUrlShown()
