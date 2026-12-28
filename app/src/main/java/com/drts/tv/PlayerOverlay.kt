@@ -1131,6 +1131,9 @@ fun PlayerOverlay(
 
         // любое меню/окно/уход в гид — все плашки информации скрыты
         val menusOpen = !active || osdHidden || listOpen || histOpen || favOpen || wlOpen || detailProg != null || BackHub.exitHint
+        val overlayUp = menusOpen || osd || seekOpen || error != null
+        LaunchedEffect(overlayUp) { model.epgBadgeHidden = overlayUp }
+        DisposableEffect(Unit) { onDispose { model.epgBadgeHidden = false } }
 
         // ---------- ожидание потока (загрузка/буферизация) ----------
         if (buffering && !menusOpen && error == null) {
@@ -1482,7 +1485,7 @@ fun PlayerOverlay(
         }
 
         // значок «архив» — иконка 36 dp в круглой маске (как у значка обновления), в правом нижнем углу
-        if (archiveProg != null && !menusOpen && !osd && !seekOpen) {
+        if (archiveProg != null && !overlayUp) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
                 Box(
                     Modifier

@@ -200,6 +200,8 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     var epgPercent by mutableIntStateOf(0)
     /** Идёт воспроизведение из архива — значок «АРХИВ» в правом нижнем углу. */
     var archiveActive by mutableStateOf(false)
+    /** Открыта плашка канала / карточка инфо / список / перемотка — значок обновления EPG временно прячем. */
+    var epgBadgeHidden by mutableStateOf(false)
     var epgVersion by mutableStateOf(0); private set
 
     fun setEpgPeriod(h: Int) { epgPeriodHours = h; prefs.edit().putInt("epg_period_h", h).apply() }

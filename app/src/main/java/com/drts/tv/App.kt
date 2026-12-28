@@ -157,7 +157,7 @@ fun TvApp() {
 
 
         // Индикатор обновления телепрограммы: «Обновление телепрограммы…» → сворачивается в иконку с кольцом
-        EpgUpdateBadge(active = model.epgStage != null, percent = model.epgPercent, archiveActive = model.archiveActive)
+        EpgUpdateBadge(active = model.epgStage != null, percent = model.epgPercent, archiveActive = model.archiveActive, hidden = model.epgBadgeHidden)
 
         // круглый прогресс долгого нажатия (BACK — выход, прочие кнопки — их действие)
         LongPressRingOverlay()
@@ -264,7 +264,7 @@ fun SyncOverlay(stage: String) {
 }
 
 @Composable
-fun EpgUpdateBadge(active: Boolean, percent: Int, archiveActive: Boolean) {
+fun EpgUpdateBadge(active: Boolean, percent: Int, archiveActive: Boolean, hidden: Boolean = false) {
     // 0 — скрыт, 1 — сообщение с иконкой, 2 — только кольцо в круглой маске, 3 — готово (галка)
     var phase by remember { mutableStateOf(0) }
     var wasActive by remember { mutableStateOf(false) }
@@ -291,8 +291,10 @@ fun EpgUpdateBadge(active: Boolean, percent: Int, archiveActive: Boolean) {
     val textAlpha by androidx.compose.animation.core.animateFloatAsState(
         if (phase == 1) 1f else 0f, tween(if (phase == 1) 220 else 120), label = "epg_a"
     )
+    // пока открыто что-то перекрывающее экран (плашка канала, инфо, список) — значок временно скрыт
+    val vis by androidx.compose.animation.core.animateFloatAsState(if (hidden) 0f else 1f, tween(160), label = "epg_h")
     // без прямоугольной подложки: текст с тенью, иконка — в круглой маске чуть больше кольца (30 dp → 36 dp)
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
+    Box(Modifier.fillMaxSize().alpha(vis), contentAlignment = Alignment.BottomEnd) {
         androidx.compose.foundation.layout.Row(
             Modifier
                 .padding(end = if (archiveActive) 68.dp else 22.dp, bottom = 19.dp)
