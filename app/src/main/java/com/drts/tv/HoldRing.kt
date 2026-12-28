@@ -205,6 +205,18 @@ fun ActionGlyph(act: String, color: Color, size: Dp) {
                     drawLine(color, Offset(cx - w * 0.38f, y), Offset(cx + w * 0.38f, y), sw, cap = StrokeCap.Round)
                 }
             }
+            "watchlist" -> {
+                // глаз со зрачком и ресничками — как иконка списка «Посмотреть»
+                val rx = w * 0.40f
+                val ry = w * 0.27f
+                val tl = Offset(cx - rx, cy - ry + w * 0.02f)
+                val sz2 = Size(rx * 2f, ry * 2f)
+                drawArc(color, 180f, 180f, false, topLeft = tl, size = sz2, style = Stroke(sw, cap = StrokeCap.Round))
+                drawArc(color, 0f, 180f, false, topLeft = tl, size = sz2, style = Stroke(sw, cap = StrokeCap.Round))
+                drawCircle(color, ry * 0.46f, Offset(cx, cy + w * 0.02f))
+                val lash = w * 0.13f
+                drawLine(color, Offset(cx, cy - ry + w * 0.02f), Offset(cx, cy - ry - lash + w * 0.02f), sw, cap = StrokeCap.Round)
+            }
             "historyUp", "historyDown" -> {
                 val r = w * 0.4f
                 drawCircle(color, r, Offset(cx, cy), style = Stroke(sw))
