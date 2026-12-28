@@ -206,16 +206,19 @@ fun ActionGlyph(act: String, color: Color, size: Dp) {
                 }
             }
             "watchlist" -> {
-                // глаз со зрачком и ресничками — как иконка списка «Посмотреть»
-                val rx = w * 0.40f
-                val ry = w * 0.27f
-                val tl = Offset(cx - rx, cy - ry + w * 0.02f)
+                // глаз со зрачком и тремя ресничками — та же геометрия, что EyeIcon
+                val ecy = cy + w * 0.06f
+                val rx = w * 0.43f
+                val ry = w * 0.29f
+                val tl = Offset(cx - rx, ecy - ry)
                 val sz2 = Size(rx * 2f, ry * 2f)
                 drawArc(color, 180f, 180f, false, topLeft = tl, size = sz2, style = Stroke(sw, cap = StrokeCap.Round))
                 drawArc(color, 0f, 180f, false, topLeft = tl, size = sz2, style = Stroke(sw, cap = StrokeCap.Round))
-                drawCircle(color, ry * 0.46f, Offset(cx, cy + w * 0.02f))
-                val lash = w * 0.13f
-                drawLine(color, Offset(cx, cy - ry + w * 0.02f), Offset(cx, cy - ry - lash + w * 0.02f), sw, cap = StrokeCap.Round)
+                drawCircle(color, ry * 0.46f, Offset(cx, ecy))
+                val lash = w * 0.15f
+                drawLine(color, Offset(cx, ecy - ry), Offset(cx, ecy - ry - lash), sw, cap = StrokeCap.Round)
+                drawLine(color, Offset(cx - rx * 0.52f, ecy - ry * 0.80f), Offset(cx - rx * 0.68f, ecy - ry * 0.80f - lash), sw, cap = StrokeCap.Round)
+                drawLine(color, Offset(cx + rx * 0.52f, ecy - ry * 0.80f), Offset(cx + rx * 0.68f, ecy - ry * 0.80f - lash), sw, cap = StrokeCap.Round)
             }
             "historyUp", "historyDown" -> {
                 val r = w * 0.4f

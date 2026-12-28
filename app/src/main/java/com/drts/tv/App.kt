@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Box
@@ -438,7 +439,7 @@ fun ProgramDetailDialog(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp, vertical = 20.dp)
-                .height(260.dp)
+                .fillMaxHeight(0.68f)   // карточка описания — не меньше 2/3 высоты экрана
                 .clip(Ui.shape(14.dp))
                 .background(C.Panel.copy(alpha = 0.90f * osdA))
                 .border(1.dp, C.Border, Ui.shape(14.dp))
