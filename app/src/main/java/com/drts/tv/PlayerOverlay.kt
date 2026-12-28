@@ -177,6 +177,8 @@ internal class PlayerState(initial: PlayTarget) {
     var histSel by mutableIntStateOf(0)
     var favOpen by mutableStateOf(false)
     var favSel by mutableIntStateOf(0)
+    var wlOpen by mutableStateOf(false)
+    var wlSel by mutableIntStateOf(0)
     var detailFresh by mutableStateOf(false)
     var centerAt by mutableStateOf(0L)
     var centerLongFired by mutableStateOf(false)
@@ -221,6 +223,7 @@ fun PlayerOverlay(
     var favShare by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var favProgs by remember { mutableStateOf<Map<Long, Program>>(emptyMap()) }
     var favJob by remember { mutableStateOf<Job?>(null) }
+    var wlJob by remember { mutableStateOf<Job?>(null) }
     // звёздочка избранного / лого обновляются, если канал правили в редакторе
     LaunchedEffect(model.channels) {
         model.channels.firstOrNull { it.id == channel.id }?.let { ch ->
@@ -255,7 +258,7 @@ fun PlayerOverlay(
     }
     DisposableEffect(Unit) { onDispose { flushWatch() } }
     // кольцо выхода показываем, только если долгий BACK реально закроет приложение
-    val canLongExit = active && !osdHidden && !favOpen && !histOpen &&
+    val canLongExit = active && !osdHidden && !favOpen && !histOpen && !wlOpen &&
         detailProg == null && !listOpen && !seekOpen && !osd && archiveProg == null && !BackHub.exitHint
     LaunchedEffect(canLongExit) { BackHub.canExit = canLongExit }
     DisposableEffect(Unit) { onDispose { BackHub.canExit = false } }
@@ -452,13 +455,12 @@ fun PlayerOverlay(
         scope.launch {
             val items = model.favoritesList().take(10)
             android.util.Log.i("drtsTV", "favorites: n=${items.size}")
-            if (items.isEmpty()) return@launch
             favItems = items
             favSel = items.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
             favProgs = emptyMap()
-            favShare = model.favoritesShare()
+            favShare = if (items.isEmpty()) emptyMap() else model.favoritesShare()
             favOpen = true
-            scope.launch {
+            if (items.isNotEmpty()) scope.launch {
                 val m = model.currentPrograms(items.map { it.id }, System.currentTimeMillis())
                 if (favOpen) favProgs = m
             }
@@ -482,6 +484,7 @@ fun PlayerOverlay(
                 val p0 = curProg
                 if (p0 != null) { detailProg = p0; detailFresh = true } else { osd = true; osdTick += 1 }
             }
+            "watchlist" -> { wlSel = 0; osd = false; wlOpen = true }
         }
     }
 
@@ -710,6 +713,7 @@ fun PlayerOverlay(
     DisposableEffect(Unit) {
         val token = BackHub.push {
             when {
+                wlOpen -> { wlOpen = false; wlJob?.cancel() }
                 favOpen -> { favOpen = false; favJob?.cancel() }
                 histOpen -> { histOpen = false; histJob?.cancel() }
                 detailProg != null -> detailProg = null
@@ -825,6 +829,8 @@ fun PlayerOverlay(
                         when (code) {
                             KeyEvent.KEYCODE_DPAD_DOWN -> scope.launch { detailScroll.animateScrollBy(detailStep) }
                             KeyEvent.KEYCODE_DPAD_UP -> scope.launch { detailScroll.animateScrollBy(-detailStep) }
+                            // ◄ / ► — пометить передачу в список «Посмотреть» (снять пометку)
+                            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> detailProg?.let { model.toggleWatchLater(it.title) }
                         }
                     } else if (isOk) {
                         // карточка открыта удержанием — это отпускание той же кнопки, не закрываем
@@ -833,13 +839,13 @@ fun PlayerOverlay(
                     return@onPreviewKeyEvent true
                 }
                 // ошибка потока: OK — повторить попытку
-                if (error != null && isOk && !listOpen && !histOpen && !favOpen) {
+                if (error != null && isOk && !listOpen && !histOpen && !favOpen && !wlOpen) {
                     if (ev.type == KeyEventType.KeyDown) load(channel, archiveProg)
                     return@onPreviewKeyEvent true
                 }
                 // OK: короткое — плашка канала, долгое — описание передачи.
                 // Что назначено — настраивается в «Настройки → Управление» (действия «Инфо канала», «Описание передачи»)
-                if (isOk && !listOpen && !favOpen && !histOpen) {
+                if (isOk && !listOpen && !favOpen && !histOpen && !wlOpen) {
                     val sAct = model.bindFor("ok", false)
                     val lAct = model.bindFor("ok", true)
                     val rc = ev.nativeKeyEvent.repeatCount
@@ -960,6 +966,26 @@ fun PlayerOverlay(
                         KeyEvent.KEYCODE_DPAD_RIGHT -> true
                         else -> false
                     }
+                }
+
+                // «Посмотреть» (долгое ▼): ↑↓ — выбор, OK — убрать, BACK/◄/► — закрыть
+                if (wlOpen) {
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent true
+                    if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                    val wlNow = model.watchLater
+                    wlJob?.cancel()
+                    wlJob = scope.launch { delay(7000); if (wlOpen) wlOpen = false }
+                    when (code) {
+                        KeyEvent.KEYCODE_DPAD_UP -> wlSel = (wlSel - 1).coerceIn(0, (wlNow.size - 1).coerceAtLeast(0))
+                        KeyEvent.KEYCODE_DPAD_DOWN -> wlSel = (wlSel + 1).coerceIn(0, (wlNow.size - 1).coerceAtLeast(0))
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
+                            wlNow.getOrNull(wlSel)?.let { model.removeWatchLater(it.title) }
+                            wlSel = wlSel.coerceAtMost((model.watchLater.size - 1).coerceAtLeast(0))
+                        }
+                        KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> { wlOpen = false; wlJob?.cancel() }
+                        else -> {}
+                    }
+                    return@onPreviewKeyEvent true
                 }
 
                 // «Избранное» (долгое ►): ↑↓ — выбор, OK — переключить, BACK/◄/► — закрыть
@@ -1104,7 +1130,7 @@ fun PlayerOverlay(
         }
 
         // любое меню/окно/уход в гид — все плашки информации скрыты
-        val menusOpen = !active || osdHidden || listOpen || histOpen || favOpen || detailProg != null || BackHub.exitHint
+        val menusOpen = !active || osdHidden || listOpen || histOpen || favOpen || wlOpen || detailProg != null || BackHub.exitHint
 
         // ---------- ожидание потока (загрузка/буферизация) ----------
         if (buffering && !menusOpen && error == null) {
@@ -1153,7 +1179,13 @@ fun PlayerOverlay(
 
         // ---------- карточка описания передачи (длинное OK) — плавное появление ----------
         AnimatedVisibility(visible = detailProg != null, enter = fadeIn(tween(220)), exit = fadeOut(tween(150))) {
-            detailProg?.let { prog -> ProgramDetailDialog(prog, channel.name, now, detailScroll, model.osdAlpha) }
+            detailProg?.let { prog ->
+                ProgramDetailDialog(
+                    prog, channel.name, now, detailScroll, model.osdAlpha,
+                    marked = model.isWatchLater(prog.title),
+                    onToggleMark = { model.toggleWatchLater(prog.title) }
+                )
+            }
         }
 
         // ↑↓ — карточки истории каналов: текущий по центру, новее — сверху, старее — снизу.
@@ -1258,6 +1290,139 @@ fun PlayerOverlay(
                         }
                     }
                 }
+                }
+            }
+        }
+
+        // «Избранное» пусто — пояснение, как оно собирается
+        if (favOpen && favItems.isEmpty()) {
+            Box(
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f * model.osdAlpha)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    Modifier.align(Alignment.TopCenter).width(460.dp).padding(top = 14.dp),
+                    horizontalAlignment = Alignment.Start
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        StarIcon(C.Accent, 30.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Избранное", color = C.Accent, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                    Text(
+                        "формируется на основе ваших просмотров",
+                        color = C.Text2.copy(alpha = 0.85f), fontSize = 13.sp
+                    )
+                }
+                Column(
+                    Modifier.align(Alignment.Center).width(460.dp)
+                        .clip(Ui.shape(16.dp))
+                        .background(C.Panel.copy(alpha = 0.82f * model.osdAlpha))
+                        .border(1.dp, C.Border, Ui.shape(16.dp))
+                        .padding(horizontal = 20.dp, vertical = 16.dp)
+                ) {
+                    Text(
+                        "Пока пусто: избранное собирается само из каналов, которые вы чаще всего смотрите (до 10, по статистике просмотров).",
+                        color = C.Text, fontSize = 16.sp, lineHeight = 22.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Нужный канал можно отметить ★ вручную — «Настройки → Плейлист и EPG → Редактор каналов». Список открывается долгим ► прямо в плеере.",
+                        color = C.Text2.copy(alpha = 0.85f), fontSize = 13.sp, lineHeight = 18.sp
+                    )
+                }
+            }
+        }
+
+        // «Посмотреть» (долгое ▼): названия передач с датой пометки; пусто — пояснение, зачем список
+        if (wlOpen) {
+            val wl = model.watchLater
+            val sel0 = if (wl.isEmpty()) 0 else wlSel.coerceIn(0, wl.size - 1)
+            val itemH = 64.dp
+            Box(
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f * model.osdAlpha)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    Modifier.align(Alignment.TopCenter).width(460.dp).padding(top = 14.dp),
+                    horizontalAlignment = Alignment.Start
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        EyeIcon(C.Accent, 30.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Посмотреть", color = C.Accent, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                    Text(
+                        if (wl.isEmpty()) "список фильмов, которые не успел посмотреть"
+                        else "помечено в карточке описания · OK — убрать",
+                        color = C.Text2.copy(alpha = 0.85f), fontSize = 13.sp
+                    )
+                }
+                if (wl.isEmpty()) {
+                    Column(
+                        Modifier.align(Alignment.Center).width(460.dp)
+                            .clip(Ui.shape(16.dp))
+                            .background(C.Panel.copy(alpha = 0.82f * model.osdAlpha))
+                            .border(1.dp, C.Border, Ui.shape(16.dp))
+                            .padding(horizontal = 20.dp, vertical = 16.dp)
+                    ) {
+                        Text(
+                            "Смотришь фильм и не можешь досмотреть сейчас? Запомни его здесь — потом найдёшь в онлайн-кинотеатре.",
+                            color = C.Text, fontSize = 16.sp, lineHeight = 22.sp
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "удерж. OK → карточка передачи → ◄ — название попадёт в список",
+                            color = C.Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Так же список открывается из «Настройки → Посмотреть». Здесь же OK убирает передачу.",
+                            color = C.Text2.copy(alpha = 0.8f), fontSize = 13.sp, lineHeight = 18.sp
+                        )
+                    }
+                } else {
+                    Box(Modifier.fillMaxSize().padding(top = 74.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.height(itemH * 5).clipToBounds(), contentAlignment = Alignment.TopCenter) {
+                            val win = 5
+                            val n = wl.size
+                            val s0 = (sel0 - 2).coerceIn(0, (n - win).coerceAtLeast(0))
+                            val s1 = (s0 + win).coerceAtMost(n)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (i in s0 until s1) {
+                                    val it = wl[i]
+                                    val sel = i == sel0
+                                    Row(
+                                        Modifier.width(460.dp).height(itemH - 8.dp)
+                                            .clip(Ui.shape(16.dp))
+                                            .background(if (sel) C.Accent.copy(alpha = 0.94f) else C.Panel.copy(alpha = 0.72f * model.osdAlpha))
+                                            .border(1.dp, if (sel) Color.Transparent else C.Border, Ui.shape(16.dp))
+                                            .padding(horizontal = 18.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        EyeIcon(if (sel) C.OnAccent else C.Accent, 18.dp)
+                                        Spacer(Modifier.width(12.dp))
+                                        Text(
+                                            it.title,
+                                            color = if (sel) C.OnAccent else C.Text,
+                                            fontSize = 19.sp,
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (it.added > 0L) {
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(
+                                                fmtDay(it.added),
+                                                color = if (sel) C.OnAccent.copy(alpha = 0.8f) else C.Text2,
+                                                fontSize = 13.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

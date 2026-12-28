@@ -429,7 +429,10 @@ private fun EpgIcon(done: Boolean, breathing: Boolean) {
 
 /** Карточка подробного описания передачи (длинное OK в гиде и в плеере) — панель с рамкой. */
 @Composable
-fun ProgramDetailDialog(prog: Program, channelName: String?, now: Long, scroll: ScrollState, osdA: Float = 1f) {
+fun ProgramDetailDialog(
+    prog: Program, channelName: String?, now: Long, scroll: ScrollState, osdA: Float = 1f,
+    marked: Boolean = false, onToggleMark: (() -> Unit)? = null
+) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         Column(
             Modifier
@@ -447,6 +450,19 @@ fun ProgramDetailDialog(prog: Program, channelName: String?, now: Long, scroll: 
                     color = C.Text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
                 )
+                if (marked) {
+                    Spacer(Modifier.width(10.dp))
+                    Row(
+                        Modifier.clip(Ui.shape(99.dp)).background(C.Accent.copy(alpha = 0.16f))
+                            .border(1.dp, C.Accent.copy(alpha = 0.5f), Ui.shape(99.dp))
+                            .padding(horizontal = 9.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        EyeIcon(C.Accent, 15.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Посмотреть", color = C.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
                 Spacer(Modifier.width(12.dp))
                 val sub = buildString {
                     if (!channelName.isNullOrBlank()) { append(channelName); append("   ·   ") }
@@ -464,8 +480,44 @@ fun ProgramDetailDialog(prog: Program, channelName: String?, now: Long, scroll: 
                 )
             }
             Spacer(Modifier.height(6.dp))
-            Text("↑↓ — прокрутка · OK / BACK — закрыть", color = C.Text2.copy(alpha = 0.6f), fontSize = 12.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onToggleMark != null) {
+                    val ms = if (marked) "В «Посмотреть» · ◄ — убрать" else "◄ — пометить в «Посмотреть»"
+                    Text(
+                        ms, color = if (marked) C.Accent else C.Text2.copy(alpha = 0.6f), fontSize = 12.sp,
+                        fontWeight = if (marked) FontWeight.SemiBold else FontWeight.Normal
+                    )
+                    Spacer(Modifier.width(14.dp))
+                }
+                Text("↑↓ — прокрутка · OK / BACK — закрыть", color = C.Text2.copy(alpha = 0.6f), fontSize = 12.sp)
+            }
         }
+    }
+}
+
+/** Иконка списка «Посмотреть»: глаз со зрачком и ресничками (звезда занята избранным). */
+@Composable
+fun EyeIcon(color: Color, sz: Dp) {
+    Canvas(Modifier.size(sz)) {
+        val w = size.width
+        val h = size.height
+        val sw = w * 0.085f
+        val cx = w / 2f
+        val cy = h * 0.56f
+        val rx = w * 0.43f
+        val ry = h * 0.29f
+        val tl = Offset(cx - rx, cy - ry)
+        val sz2 = Size(rx * 2f, ry * 2f)
+        // веко: верхняя и нижняя дуги
+        drawArc(color, 180f, 180f, false, topLeft = tl, size = sz2, style = Stroke(sw, cap = StrokeCap.Round))
+        drawArc(color, 0f, 180f, false, topLeft = tl, size = sz2, style = Stroke(sw, cap = StrokeCap.Round))
+        // зрачок
+        drawCircle(color, ry * 0.46f, Offset(cx, cy))
+        // реснички сверху
+        val lash = w * 0.15f
+        drawLine(color, Offset(cx, cy - ry), Offset(cx, cy - ry - lash), sw, cap = StrokeCap.Round)
+        drawLine(color, Offset(cx - rx * 0.52f, cy - ry * 0.80f), Offset(cx - rx * 0.68f, cy - ry * 0.80f - lash), sw, cap = StrokeCap.Round)
+        drawLine(color, Offset(cx + rx * 0.52f, cy - ry * 0.80f), Offset(cx + rx * 0.68f, cy - ry * 0.80f - lash), sw, cap = StrokeCap.Round)
     }
 }
 

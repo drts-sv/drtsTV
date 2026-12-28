@@ -124,6 +124,11 @@ fun fmtDate(ms: Long): String = dateFmt.get()!!.format(Date(ms))
 
 fun fmtTimeRange(start: Long, end: Long): String = "${fmtTime(start)} – ${fmtTime(end)}"
 
+private val dayFmt = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue() = SimpleDateFormat("d MMM", Locale("ru"))
+}
+fun fmtDay(ms: Long): String = dayFmt.get()!!.format(Date(ms))
+
 fun dayStart(ms: Long): Long {
     val cal = java.util.Calendar.getInstance()
     cal.timeInMillis = ms

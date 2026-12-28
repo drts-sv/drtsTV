@@ -95,6 +95,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
         "Оформление" to "часы, прозрачность, акцент",
         "Плеер" to "перемотка, буфер, кадр",
         "Управление" to "кнопки пульта",
+        "Посмотреть" to "фильмы на потом",
         "Бэкап" to "сохранить, восстановить",
         "О программе" to "версия, автор, лицензии",
         "Помощь" to "подсказка по кнопкам",
@@ -104,8 +105,9 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
         1 -> listOf("theme", "clock", "osd", "glass", "accent", "panels")
         2 -> listOf("seek", "buf", "adapt", "frame")
         3 -> listOf("scheme") + BIND_ACTIONS.map { "bind_" + it.key }
-        4 -> listOf("backup", "restore")
-        5 -> listOf("ab_ver", "ab_author", "ab_gh", "ab_lic")
+        4 -> model.watchLater.map { "wl:${it.title}" }.ifEmpty { listOf("wl_empty") }
+        5 -> listOf("backup", "restore")
+        6 -> listOf("ab_ver", "ab_author", "ab_gh", "ab_lic")
         else -> listOf("help")
     }
     // строки-параметры: OK делает параметр активным, ◄► меняют значение, OK сохраняет
@@ -309,6 +311,10 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
             "osd", "frame", "accent", "panels" -> {}
             "ab_lic" -> openWin("lic")
             "help" -> showHelp = true
+            else -> {
+                val k = rows.getOrNull(row) ?: ""
+                if (k.startsWith("wl:")) model.removeWatchLater(k.removePrefix("wl:"))
+            }
         }
     }
 
@@ -762,6 +768,29 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                             }
                         }
                         4 -> {
+                            GroupTitle("Посмотреть")
+                            val wl = model.watchLater
+                            if (wl.isEmpty()) {
+                                SettingCard(
+                                    modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
+                                    title = "Список пуст",
+                                    hint = "Сюда попадают фильмы и передачи, которые не успел посмотреть. В плеере удержи OK → карточка передачи → ◄ — название запомнится, потом его легко найти в онлайн-кинотеатре. Список также открывается долгим ▼ прямо в плеере.",
+                                    focused = false,
+                                )
+                            } else {
+                                wl.forEachIndexed { i, it ->
+                                    if (i > 0) Spacer(Modifier.height(8.dp))
+                                    SettingCard(
+                                        modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[i.coerceAtMost(9)]),
+                                        title = it.title,
+                                        hint = (if (it.added > 0L) "добавлено ${fmtDay(it.added)} · " else "") + "OK — убрать из списка",
+                                        focused = !inRail && row == i,
+                                        trailing = "OK",
+                                    )
+                                }
+                            }
+                        }
+                        5 -> {
                             GroupTitle("Бэкап")
                             SettingCard(
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
@@ -783,7 +812,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                 trailing = "OK",
                             )
                         }
-                        5 -> {
+                        6 -> {
                             GroupTitle("drtsTV")
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 androidx.compose.foundation.Image(

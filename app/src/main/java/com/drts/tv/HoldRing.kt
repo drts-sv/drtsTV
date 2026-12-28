@@ -66,6 +66,7 @@ object HoldRing {
         "detail" -> "Описание передачи"
         "chlist" -> "Список каналов"
         "historyUp", "historyDown" -> "История каналов"
+        "watchlist" -> "Посмотреть"
         else -> ""
     }
 }

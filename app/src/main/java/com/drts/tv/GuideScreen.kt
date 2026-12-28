@@ -239,6 +239,8 @@ fun GuideScreen(
                         when (code) {
                             KeyEvent.KEYCODE_DPAD_DOWN -> scope.launch { detailScroll.animateScrollBy(detailStep) }
                             KeyEvent.KEYCODE_DPAD_UP -> scope.launch { detailScroll.animateScrollBy(-detailStep) }
+                            // ◄ / ► — пометить передачу в список «Посмотреть» (снять пометку)
+                            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> detail?.let { model.toggleWatchLater(it.title) }
                             KeyEvent.KEYCODE_BACK -> detail = null
                         }
                     } else if (isOk) {
@@ -669,7 +671,13 @@ fun GuideScreen(
             }
         }
 
-        detail?.let { prog -> ProgramDetailDialog(prog, sel?.name, now, detailScroll) }
+        detail?.let { prog ->
+            ProgramDetailDialog(
+                prog, sel?.name, now, detailScroll,
+                marked = model.isWatchLater(prog.title),
+                onToggleMark = { model.toggleWatchLater(prog.title) }
+            )
+        }
 
         if (digitBuf.isNotEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {

@@ -71,6 +71,7 @@ val BIND_ACTIONS = listOf(
     BindAction("historyUp", "История каналов ▲", "предыдущий канал из истории", "up"),
     BindAction("historyDown", "История каналов ▼", "следующий канал из истории", "down"),
     BindAction("favorites", "Избранное", "формируется на основе ваших просмотров (до 10 каналов)", "right:long"),
+    BindAction("watchlist", "Посмотреть", "список фильмов на потом (помечаются в карточке описания)", "down:long"),
 )
 
 /** Варианты привязки: none + кнопки (обычное и долгое нажатие). */
@@ -87,6 +88,9 @@ val BIND_OPTIONS: List<Pair<String, String>> = listOf(
     "ok" to "OK",
     "ok:long" to "OK (долгое)",
 )
+
+/** Пометка в списке «Посмотреть»: название передачи и когда её добавили. */
+data class WatchItem(val title: String, val added: Long)
 
 /** Пресеты схемы пульта (справка и «Настройки → Управление»). */
 data class RemotePreset(val key: String, val name: String, val digits: Boolean)
@@ -376,6 +380,37 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
 
     /** Формат кадра плеера (см. FRAME_MODES). */
     var frameMode by mutableIntStateOf(prefs.getInt("frame_mode", 0).coerceIn(0, FRAME_MODES.size - 1)); private set
+    /** Список «Посмотреть»: названия передач с датой добавления (помечаются в карточке описания). */
+    var watchLater by mutableStateOf(readWatchLater()); private set
+    private fun readWatchLater(): List<WatchItem> =
+        prefs.getString("watch_later", "").orEmpty().split("\n").mapNotNull { ln ->
+            val s0 = ln.trim()
+            if (s0.isEmpty()) null
+            else {
+                val i = s0.indexOf('\t')
+                if (i > 0) {
+                    val ts = s0.substring(0, i).toLongOrNull() ?: 0L
+                    val t = s0.substring(i + 1).trim()
+                    if (t.isEmpty()) null else WatchItem(t, ts)
+                } else WatchItem(s0, 0L)   // старый формат без даты
+            }
+        }.distinctBy { it.title.lowercase() }
+    private fun saveWatch() {
+        prefs.edit().putString("watch_later", watchLater.joinToString("\n") { "${it.added}\t${it.title}" }).apply()
+    }
+    fun isWatchLater(title: String): Boolean = watchLater.any { it.title.equals(title.trim(), ignoreCase = true) }
+    fun toggleWatchLater(title: String) {
+        val t = title.trim().replace('\t', ' ').replace('\n', ' ')
+        if (t.isEmpty()) return
+        watchLater = if (isWatchLater(t)) watchLater.filterNot { it.title.equals(t, ignoreCase = true) }
+        else watchLater + WatchItem(t, System.currentTimeMillis())
+        saveWatch()
+    }
+    fun removeWatchLater(title: String) {
+        watchLater = watchLater.filterNot { it.title == title }
+        saveWatch()
+    }
+
     /** Схема пульта: 0 — Mi TV, 1 — Xiaomi с цифрами, 2 — Google TV, 3 — Google TV с цифрами. */
     var remotePreset by mutableIntStateOf(prefs.getInt("remote_preset", 0).coerceIn(0, REMOTE_PRESETS.size - 1)); private set
     fun cycleRemote(dir: Int) {
