@@ -815,52 +815,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
             val txt = java.io.File(path).readText(Charsets.UTF_8)
             val root = org.json.JSONObject(txt)
             if (root.optString("app") != "drtsTV") error("это не файл бэкапа drtsTV")
-            // 1) настройки
-            var nPrefs = 0
-            val pj = root.optJSONObject("prefs")
-            if (pj != null) {
-                val ed = prefs.edit()
-                val tj = root.optJSONObject("preftypes")   // типы из нового бэкапа (старые — без него)
-                pj.keys().forEach { k ->
-                    val raw = pj.opt(k)
-                    val hint = tj?.optString(k).orEmpty()
-                    fun toLong(): Long = when (raw) {
-                        is Number -> raw.toLong()
-                        is String -> raw.toLongOrNull() ?: 0L
-                        else -> 0L
-                    }
-                    when (hint) {
-                        "B" -> ed.putBoolean(k, raw as? Boolean ?: (raw?.toString() ?: "false").toBoolean())
-                        "I" -> ed.putInt(k, toLong().toInt())
-                        "L" -> ed.putLong(k, toLong())
-                        "F" -> ed.putFloat(k, (raw as? Number)?.toFloat() ?: raw?.toString()?.toFloatOrNull() ?: 0f)
-                        "S" -> ed.putString(k, raw?.toString() ?: "")
-                        else -> when (raw) {
-                            is Boolean -> ed.putBoolean(k, raw)
-                            is Int -> ed.putInt(k, raw)
-                            is Long -> ed.putLong(k, raw)
-                            is Double -> {
-                                // JSON не различает float/int — дробные пишем как float
-                                if (raw == Math.floor(raw) && Math.abs(raw) < 2e9) ed.putInt(k, raw.toInt())
-                                else ed.putFloat(k, raw.toFloat())
-                            }
-                            else -> {
-                                val str = raw?.toString() ?: return@forEach
-                                val b = str.toBooleanStrictOrNull(); val l = str.toLongOrNull(); val f = str.toFloatOrNull()
-                                when {
-                                    b != null -> ed.putBoolean(k, b)
-                                    l != null && l in Int.MIN_VALUE..Int.MAX_VALUE && str.none { it == '.' || it == 'e' } -> ed.putInt(k, l.toInt())
-                                    l != null -> ed.putLong(k, l)
-                                    f != null -> ed.putFloat(k, f)
-                                    else -> ed.putString(k, str)
-                                }
-                            }
-                        }
-                    }
-                    nPrefs++
-                }
-                ed.apply()
-            }
+            val nPrefs = applyPrefsJson(root)
             // 2) плейлисты
             val pls = root.optJSONArray("playlists")
             if (pls != null) db.restorePlaylists(pls)
@@ -869,6 +824,124 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
             if (vws != null) db.restoreViews(vws)
             android.util.Log.i("drtsTV", "backup restored: prefs=$nPrefs playlists=${pls?.length() ?: 0} views=${vws?.length() ?: 0}")
             "Восстановлено: настроек $nPrefs, плейлистов ${pls?.length() ?: 0}, каналов в статистике ${vws?.length() ?: 0}. Перезапуск…"
+        }
+    }
+
+
+    /** Применить блок «prefs» из JSON бэкапа/синхронизации к prefs приложения. */
+    private fun applyPrefsJson(root: org.json.JSONObject): Int {
+        var n = 0
+        val pj = root.optJSONObject("prefs") ?: return 0
+        val ed = prefs.edit()
+        val tj = root.optJSONObject("preftypes")
+        pj.keys().forEach { k ->
+            val raw = pj.opt(k)
+            val hint = tj?.optString(k).orEmpty()
+            fun toLong(): Long = when (raw) {
+                is Number -> raw.toLong()
+                is String -> raw.toLongOrNull() ?: 0L
+                else -> 0L
+            }
+            when (hint) {
+                "B" -> ed.putBoolean(k, raw as? Boolean ?: (raw?.toString() ?: "false").toBoolean())
+                "I" -> ed.putInt(k, toLong().toInt())
+                "L" -> ed.putLong(k, toLong())
+                "F" -> ed.putFloat(k, (raw as? Number)?.toFloat() ?: raw?.toString()?.toFloatOrNull() ?: 0f)
+                "S" -> ed.putString(k, raw?.toString() ?: "")
+                else -> when (raw) {
+                    is Boolean -> ed.putBoolean(k, raw)
+                    is Int -> ed.putInt(k, raw)
+                    is Long -> ed.putLong(k, raw)
+                    is Double -> {
+                        if (raw == Math.floor(raw) && Math.abs(raw) < 2e9) ed.putInt(k, raw.toInt())
+                        else ed.putFloat(k, raw.toFloat())
+                    }
+                    else -> {
+                        val str = raw?.toString() ?: return@forEach
+                        val b = str.toBooleanStrictOrNull(); val l = str.toLongOrNull(); val f = str.toFloatOrNull()
+                        when {
+                            b != null -> ed.putBoolean(k, b)
+                            l != null && l in Int.MIN_VALUE..Int.MAX_VALUE && str.none { it == '.' || it == 'e' } -> ed.putInt(k, l.toInt())
+                            l != null -> ed.putLong(k, l)
+                            f != null -> ed.putFloat(k, f)
+                            else -> ed.putString(k, str)
+                        }
+                    }
+                }
+            }
+            n++
+        }
+        ed.apply()
+        return n
+    }
+
+    /**
+     * Синхронизация с другим ТВ через телефон (без облака): настройки, привязки кнопок,
+     * список «Посмотреть» (в prefs), ручное избранное (★ по названиям каналов) и статистика
+     * просмотров. Плейлисты не входят — они уже есть на втором ТВ.
+     */
+    fun syncJson(): String? = runCatching {
+        val root = org.json.JSONObject()
+        root.put("app", "drtsTV")
+        root.put("kind", "sync")
+        root.put("version", BuildConfig.VERSION_NAME)
+        root.put("created", System.currentTimeMillis())
+        val pjson = org.json.JSONObject()
+        prefs.all.forEach { (k, v) ->
+            when (v) {
+                is Boolean -> pjson.put(k, v)
+                is Int -> pjson.put(k, v)
+                is Long -> pjson.put(k, v)
+                is Float -> pjson.put(k, v)
+                else -> pjson.put(k, v.toString())
+            }
+        }
+        val tjson = org.json.JSONObject()
+        prefs.all.forEach { (k, v) ->
+            tjson.put(k, when (v) {
+                is Boolean -> "B"; is Int -> "I"; is Long -> "L"; is Float -> "F"; else -> "S"
+            })
+        }
+        root.put("prefs", pjson)
+        root.put("preftypes", tjson)
+        val fav = org.json.JSONArray()
+        db.favNames().forEach { fav.put(it) }
+        root.put("favorites", fav)
+        val views = org.json.JSONArray()
+        db.statsRows().forEach { r ->
+            views.put(
+                org.json.JSONObject().put("name", r.name).put("cnt", r.cnt)
+                    .put("ms", r.ms).put("last_at", r.lastAt).put("fails", r.fails)
+            )
+        }
+        root.put("views", views)
+        root.toString()
+    }.onFailure { android.util.Log.w("drtsTV", "sync json error: $it") }.getOrNull()
+
+    /** Применить синхронизацию, принятую с телефона. */
+    suspend fun importSync(txt: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = org.json.JSONObject(txt)
+            if (root.optString("app") != "drtsTV") error("это не файл синхронизации drtsTV")
+            val nPrefs = applyPrefsJson(root)
+            val favs = root.optJSONArray("favorites")
+            if (favs != null) {
+                val names = (0 until favs.length()).map { favs.optString(it) }.filter { it.isNotBlank() }
+                db.setFavorites(names)
+            }
+            val vws = root.optJSONArray("views")
+            if (vws != null) db.restoreViews(vws)
+            android.util.Log.i("drtsTV", "sync applied: prefs=$nPrefs favorites=${favs?.length() ?: 0} views=${vws?.length() ?: 0}")
+            "Синхронизировано: настроек $nPrefs, избранных ${favs?.length() ?: 0}, каналов в статистике ${vws?.length() ?: 0}. Перезапуск…"
+        }
+    }
+
+    /** Принять синхронизацию по сети (телефон → ТВ) и перезапуститься. */
+    fun importSyncAndRestart(txt: String) {
+        scope.launch {
+            val r = importSync(txt)
+            android.util.Log.i("drtsTV", "sync import: ${r.getOrElse { it.message ?: "error" }}")
+            if (r.isSuccess) restartApp()
         }
     }
 

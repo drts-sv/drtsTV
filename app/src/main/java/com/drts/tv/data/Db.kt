@@ -840,6 +840,28 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
     }
 
     /** Восстановление из бэкапа: playlists, views, fails (дополняем/заменяем). */
+    /** Каналы со звёздочкой (ручное избранное) — по названиям, для синхронизации между ТВ. */
+    fun favNames(): List<String> {
+        val out = ArrayList<String>()
+        readableDatabase.rawQuery("SELECT DISTINCT name FROM channels WHERE favorite=1", null).use { c ->
+            while (c.moveToNext()) out += c.getString(0)
+        }
+        return out
+    }
+
+    /** Заменить ручное избранное набором названий каналов. */
+    fun setFavorites(names: Collection<String>) {
+        val db2 = writableDatabase
+        db2.beginTransaction()
+        try {
+            db2.execSQL("UPDATE channels SET favorite=0")
+            for (n in names) db2.execSQL("UPDATE channels SET favorite=1 WHERE name=?", arrayOf(n))
+            db2.setTransactionSuccessful()
+        } finally {
+            db2.endTransaction()
+        }
+    }
+
     fun restorePlaylists(arr: org.json.JSONArray) {
         val d = writableDatabase
         d.beginTransaction()

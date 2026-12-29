@@ -132,7 +132,19 @@ object PairServer {
             val out = s.getOutputStream()
             when {
                 method == "GET" && (path == "/" || path == "/index.html") ->
-                    respond(out, 200, if (pageKind == "file") filePage() else formPage())
+                    respond(out, 200, when (pageKind) {
+                        "file" -> filePage()
+                        "sync_tx" -> syncTxPage()
+                        "sync_rx" -> syncRxPage()
+                        else -> formPage()
+                    })
+                method == "GET" && path == "/sync.json" -> {
+                    val payload = model?.syncJson()
+                    if (payload == null) respond(out, 404, page("Нет данных", "<p>Не удалось собрать настройки. <a href='/'>Назад</a></p>"))
+                    else respondFile(out, "application/json; charset=utf-8", "drtsTV-sync.json", payload)
+                }
+                method == "POST" && path == "/sync" ->
+                    respond(out, 200, syncUpload(body))
                 method == "POST" && path == "/add" ->
                     respond(out, 200, submit(body))
                 method == "POST" && path == "/file" -> {
@@ -214,6 +226,76 @@ object PairServer {
             else -> return page("Неизвестный тип", "<p><a href='/'>Назад</a></p>")
         }
     }
+
+    private fun respondFile(out: OutputStream, ctype: String, name: String, text: String) {
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        val head = "HTTP/1.1 200 OK\r\nContent-Type: $ctype\r\nContent-Disposition: attachment; filename=\"$name\"\r\n" +
+            "Content-Length: ${bytes.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        out.write(head.toByteArray(Charsets.US_ASCII))
+        out.write(bytes)
+    }
+
+    /** Приём файла синхронизации с телефона (POST /sync): JSON, сразу применяем и перезапускаемся. */
+    private fun syncUpload(text: String): String {
+        val m = model
+        if (m == null) return page("ТВ не готов", "<p>Приложение на ТВ перезапущено — открой адрес заново.</p>")
+        val ok = runCatching { org.json.JSONObject(text).optString("app") == "drtsTV" }.getOrDefault(false)
+        if (!ok) return page("Не тот файл", "<p>Нужен файл синхронизации drtsTV (drtsTV-sync.json). <a href='/'>Назад</a></p>")
+        main.post { m.importSyncAndRestart(text) }
+        status = "Приняты настройки с телефона (${text.length} Б)"
+        return page(
+            "Готово", "<p class='ok'>Настройки переданы на ТВ (${text.length} Б).</p>" +
+                "<p>Приставка применит их и перезапустит приложение.</p>"
+        )
+    }
+
+    /** Страница «Передать настройки на телефон»: скачать JSON. */
+    private fun syncTxPage(): String = page(
+        "передача настроек", """
+            <p class="muted">Скачай файл настроек этого телевизора. Затем на втором телевизоре:
+            Настройки → Синхронизация → «Принять с телефона» и загрузи этот файл.</p>
+            <a class="btn" href="/sync.json" download="drtsTV-sync.json">Скачать настройки drtsTV</a>
+            <p class="muted">Внутри: настройки и привязки кнопок, избранные каналы ★, список «Посмотреть» и статистика просмотров.
+            Плейлисты не входят.</p>
+            """.trimIndent()
+    )
+
+    /** Страница «Принять настройки с телефона»: загрузить drtsTV-sync.json. */
+    private fun syncRxPage(): String = page(
+        "приём настроек", """
+            <p class="muted">Выбери файл drtsTV-sync.json, скачанный на первом телевизоре, — настройки применятся,
+            и приложение на этом ТВ перезапустится.</p>
+            <form id="fu">
+              <label>Файл синхронизации
+                <input type="file" id="fi" accept=".json,application/json">
+              </label>
+              <button type="submit">Передать на ТВ</button>
+            </form>
+            <p id="st" class="ok"></p>
+            <script>
+            document.getElementById('fu').onsubmit = function (e) {
+              e.preventDefault();
+              var fi = document.getElementById('fi');
+              var st = document.getElementById('st');
+              var f = fi.files[0];
+              if (!f) { st.textContent = 'Файл не выбран'; return; }
+              st.textContent = 'Отправка: ' + f.name + ' …';
+              var rd = new FileReader();
+              rd.onload = function () {
+                fetch('/sync', { method: 'POST', body: rd.result })
+                  .then(function (r) { return r.text(); })
+                  .then(function (t) {
+                    var ok = t.indexOf('переданы') >= 0;
+                    st.textContent = ok ? 'Готово: настройки на ТВ' : 'Ошибка: файл не принят';
+                    if (ok) document.getElementById('fu').style.display = 'none';
+                  })
+                  .catch(function (err) { st.textContent = 'Ошибка сети: ' + err; });
+              };
+              rd.readAsText(f);
+            };
+            </script>
+            """.trimIndent()
+    )
 
     private fun parseForm(body: String): Map<String, String> {
         val m = HashMap<String, String>()
@@ -354,7 +436,7 @@ object PairServer {
         button:active{opacity:.8}
         .muted{color:#9AA0A6;font-size:14px}
         .ok{color:#7CC4FF;font-weight:600}
-        a{color:#3EA6FF}
+        a{color:#3EA6FF}\n        a.btn{display:block;text-align:center;margin:14px 0;padding:15px;border-radius:12px;background:#3EA6FF;color:#0B0D10;font-weight:700;text-decoration:none}
     """.trimIndent()
 }
 

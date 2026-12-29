@@ -74,6 +74,7 @@ object SettingsMemo {
 @Composable
 fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onStats: () -> Unit = {}) {
     val focus = remember { FocusRequester() }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     var section by remember { mutableIntStateOf(SettingsMemo.section) }
     var row by remember { mutableIntStateOf(SettingsMemo.row) }
     var sub by remember { mutableIntStateOf(0) }
@@ -99,6 +100,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
         "Управление" to "кнопки пульта",
         "Посмотреть" to "фильмы на потом",
         "Бэкап" to "сохранить, восстановить",
+        "Синхронизация" to "настройки и избранное между ТВ",
         "О программе" to "версия, автор, лицензии",
         "Помощь" to "подсказка по кнопкам",
     )
@@ -109,7 +111,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
         3 -> listOf("scheme") + BIND_ACTIONS.map { "bind_" + it.key }
         4 -> model.watchLater.map { "wl:${it.title}" }.ifEmpty { listOf("wl_empty") }
         5 -> listOf("backup", "restore")
-        6 -> listOf("ab_ver", "ab_author", "ab_gh", "ab_lic")
+        6 -> listOf("sync_tx", "sync_rx")
+        7 -> listOf("ab_ver", "ab_author", "ab_gh", "ab_lic")
         else -> listOf("help")
     }
     // строки-параметры: OK делает параметр активным, ◄► меняют значение, OK сохраняет
@@ -223,6 +226,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
         "epg" -> EPG_SOURCES.size
         "clock" -> CLOCK_MODES.size
         "check" -> 2
+        "sync_tx", "sync_rx" -> 1
         else -> 0
     }
 
@@ -268,6 +272,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
             }
             "check" -> if (sel == 0) checkToggle() else win = null
             "lic" -> win = null
+            "sync_tx", "sync_rx" -> win = null
         }
     }
 
@@ -292,6 +297,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                 }
             }
             "restore" -> { restoreMsg = ""; restoring = true }
+            "sync_tx" -> { PairServer.start(model, ctx, "sync_tx"); openWin("sync_tx") }
+            "sync_rx" -> { PairServer.start(model, ctx, "sync_rx"); openWin("sync_rx") }
             "stats" -> onStats()
             "ab_ver" -> {
                 if (updMsg.startsWith("проверяю")) {} else {
@@ -331,6 +338,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
             delay(250)
         }
     }
+    LaunchedEffect(win) { if (win != "sync_tx" && win != "sync_rx") PairServer.stop() }
+    DisposableEffect(Unit) { onDispose { PairServer.stop() } }
     DisposableEffect(win, showHelp) {
         val token = BackHub.push {
             when {
@@ -815,6 +824,24 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                             )
                         }
                         6 -> {
+                            GroupTitle("Синхронизация с другим телевизором")
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
+                                title = "Передать настройки на телефон",
+                                hint = "QR-код: телефон скачивает файл с настройками, привязками кнопок, избранным ★ и списком «Посмотреть»; плейлисты не входят",
+                                focused = !inRail && row == 0,
+                                trailing = "OK",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SettingCard(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[1]),
+                                title = "Принять настройки с телефона",
+                                hint = "QR-код: загрузить файл синхронизации с первого ТВ — настройки и избранное применятся, приложение перезапустится",
+                                focused = !inRail && row == 1,
+                                trailing = "OK",
+                            )
+                        }
+                        7 -> {
                             GroupTitle("drtsTV")
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 androidx.compose.foundation.Image(
@@ -895,6 +922,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                 done = chDone, total = chTotal, okN = chOk, bad = chBad,
             )
             "clock" -> ClockWindow(model = model, sel = winSel)
+            "sync_tx" -> SyncWindow(tx = true)
+            "sync_rx" -> SyncWindow(tx = false)
             "lic" -> LicWindow()
         }
         if (showHelp) RemoteHelpOverlay(model.osdAlpha, preset = REMOTE_PRESETS[model.remotePreset])
@@ -1569,5 +1598,51 @@ internal fun WinButton(
             .padding(horizontal = 18.dp, vertical = 11.dp),
     ) {
         Text(text, color = if (primary) C.OnAccent else C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** Окно синхронизации через телефон: QR на локальный сервер ТВ + статус. */
+@Composable
+private fun SyncWindow(tx: Boolean) {
+    val purl = PairServer.url
+    Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier
+                .width(820.dp)
+                .clip(Ui.shape(16.dp)).background(C.Panel2)
+                .border(1.dp, C.Border, Ui.shape(16.dp))
+                .padding(horizontal = 24.dp, vertical = 18.dp)
+        ) {
+            Text(
+                if (tx) "Передать настройки на телефон" else "Принять настройки с телефона",
+                color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (tx) "Сканируй QR телефоном и скачай файл — он понадобится на втором телевизоре в разделе «Синхронизация → Принять настройки с телефона»."
+                else "Сканируй QR телефоном и выбери файл drtsTV-sync.json, скачанный на первом телевизоре. Настройки применятся, приложение перезапустится.",
+                color = C.Text2, fontSize = 13.sp, lineHeight = 18.sp
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (purl.isNotBlank()) QrImage(purl, 200)
+                Spacer(Modifier.width(18.dp))
+                Column(Modifier.weight(1f)) {
+                    if (purl.isNotBlank()) {
+                        Text("Открой на телефоне:", color = C.Text2, fontSize = 13.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text(purl, color = C.Accent, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    } else {
+                        Text("Поднимаю локальный сервер…", color = C.Text2, fontSize = 14.sp)
+                    }
+                    if (PairServer.status.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(PairServer.status, color = C.Accent, fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Text("OK / BACK — закрыть", color = C.Text2.copy(alpha = 0.7f), fontSize = 12.sp)
+        }
     }
 }
