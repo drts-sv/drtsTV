@@ -37,6 +37,8 @@ object PairServer {
     var running by mutableStateOf(false); private set
     var url by mutableStateOf(""); private set
     var status by mutableStateOf(""); private set
+    /** Код доступа для синхронизации ТВ↔ТВ (pageKind == "net_tx"); пусто — без кода (режим телефона). */
+    var syncToken by mutableStateOf(""); private set
 
     private var sock: ServerSocket? = null
     private var model: AppModel? = null
@@ -50,6 +52,7 @@ object PairServer {
         model = m
         ctx = c.applicationContext
         pageKind = kind
+        syncToken = if (kind == "net_tx") (100000..999999).random().toString() else ""
         status = ""
         thread(isDaemon = true, name = "pair-server") {
             try {
@@ -136,9 +139,17 @@ object PairServer {
                         "file" -> filePage()
                         "sync_tx" -> syncTxPage()
                         "sync_rx" -> syncRxPage()
+                        "net_tx" -> netTxPage()
                         else -> formPage()
                     })
                 method == "GET" && path == "/sync.json" -> {
+                    val t = query.split('&').firstOrNull { it.startsWith("t=") }?.substringAfter('=').orEmpty()
+                    if (pageKind == "net_tx" && t != syncToken) {
+                        status = "Запрос с неверным кодом ($t)"
+                        respond(out, 403, page("Код не подходит", "<p>Введите код, показанный на первом телевизоре. <a href='/'>Назад</a></p>"))
+                        return
+                    }
+                    if (pageKind == "net_tx") status = "Данные отданы другому ТВ (${model?.syncJson()?.length ?: 0} Б)"
                     val payload = model?.syncJson()
                     if (payload == null) respond(out, 404, page("Нет данных", "<p>Не удалось собрать настройки. <a href='/'>Назад</a></p>"))
                     else respondFile(out, "application/json; charset=utf-8", "drtsTV-sync.json", payload)
@@ -249,14 +260,23 @@ object PairServer {
         )
     }
 
+    /** Страница режима «отдать другому ТВ»: сам сервер отдаёт только по коду, здесь — подсказка. */
+    private fun netTxPage(): String = page(
+        "синхронизация с другим телевизором", """
+            <p class="muted">Сервер синхронизации drtsTV запущен. На втором телевизоре:
+            Настройки → Синхронизация → «Принять с телевизора» и введите адрес ${url.removePrefix("http://")} и код ${syncToken}.</p>
+            <p class="muted">Данные отдаются только по коду (${syncToken}).</p>
+            <a class="btn" href="/sync.json?t=${syncToken}" download="drtsTV-sync.json">Скачать (по коду)</a>
+            """.trimIndent()
+    )
+
     /** Страница «Передать настройки на телефон»: скачать JSON. */
     private fun syncTxPage(): String = page(
         "передача настроек", """
             <p class="muted">Скачай файл настроек этого телевизора. Затем на втором телевизоре:
             Настройки → Синхронизация → «Принять с телефона» и загрузи этот файл.</p>
             <a class="btn" href="/sync.json" download="drtsTV-sync.json">Скачать настройки drtsTV</a>
-            <p class="muted">Внутри: настройки и привязки кнопок, избранные каналы ★, список «Посмотреть» и статистика просмотров.
-            Плейлисты не входят.</p>
+            <p class="muted">Внутри: настройки и привязки кнопок, избранные каналы ★, список «Посмотреть», статистика просмотров, плейлист и адрес телепрограммы (EPG).</p>
             """.trimIndent()
     )
 

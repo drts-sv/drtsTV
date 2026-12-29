@@ -877,8 +877,8 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
 
     /**
      * Синхронизация с другим ТВ через телефон (без облака): настройки, привязки кнопок,
-     * список «Посмотреть» (в prefs), ручное избранное (★ по названиям каналов) и статистика
-     * просмотров. Плейлисты не входят — они уже есть на втором ТВ.
+     * список «Посмотреть» (в prefs), ручное избранное (★ по названиям каналов), статистика
+     * просмотров и плейлисты (вместе с адресами EPG) — второй ТВ получает всё сразу.
      */
     fun syncJson(): String? = runCatching {
         val root = org.json.JSONObject()
@@ -915,6 +915,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
             )
         }
         root.put("views", views)
+        root.put("playlists", db.playlistsJson())
         root.toString()
     }.onFailure { android.util.Log.w("drtsTV", "sync json error: $it") }.getOrNull()
 
@@ -931,8 +932,23 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
             }
             val vws = root.optJSONArray("views")
             if (vws != null) db.restoreViews(vws)
-            android.util.Log.i("drtsTV", "sync applied: prefs=$nPrefs favorites=${favs?.length() ?: 0} views=${vws?.length() ?: 0}")
-            "Синхронизировано: настроек $nPrefs, избранных ${favs?.length() ?: 0}, каналов в статистике ${vws?.length() ?: 0}. Перезапуск…"
+            val pls = root.optJSONArray("playlists")
+            if (pls != null && pls.length() > 0) db.restorePlaylists(pls)
+            // кэш условного GET телепрограммы чужой — на этом ТВ его надо скачать заново
+            prefs.edit().remove("epg_lm").remove("epg_etag").remove("epg_lm_url").apply()
+            android.util.Log.i("drtsTV", "sync applied: prefs=$nPrefs favorites=${favs?.length() ?: 0} views=${vws?.length() ?: 0} playlists=${pls?.length() ?: 0}")
+            "Синхронизировано: настроек $nPrefs, избранных ${favs?.length() ?: 0}, каналов в статистике ${vws?.length() ?: 0}, плейлистов ${pls?.length() ?: 0}. Загрузка плейлиста…"
+        }
+    }
+
+    /** Забрать настройки с сервера синхронизации другого ТВ в локалке (адрес + код). */
+    suspend fun fetchLanSync(host: String, token: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val h = host.trim().removePrefix("http://").removePrefix("https://").trimEnd('/')
+            val u = "http://" + (if (h.contains(":")) h else "$h:${PairServer.PORT}") + "/sync.json?t=" + token.trim()
+            val body = com.drts.tv.data.Net.getText(u, 20000)
+            if (!body.trimStart().startsWith("{")) error("неверный код или это не drtsTV")
+            body
         }
     }
 
@@ -941,7 +957,13 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         scope.launch {
             val r = importSync(txt)
             android.util.Log.i("drtsTV", "sync import: ${r.getOrElse { it.message ?: "error" }}")
-            if (r.isSuccess) restartApp()
+            if (r.isFailure) return@launch
+            // Плейлист пришёл с первого ТВ (адреса EPG — тоже): качаем каналы и телепрограмму, потом перезапуск.
+            val pls = withContext(Dispatchers.IO) { db.playlists() }
+            playlists = pls
+            val lid = prefs.getLong("last_playlist", 0L)
+            val pl = pls.firstOrNull { it.id == lid } ?: pls.firstOrNull()
+            if (pl != null) sync(pl) { restartApp() } else restartApp()
         }
     }
 
