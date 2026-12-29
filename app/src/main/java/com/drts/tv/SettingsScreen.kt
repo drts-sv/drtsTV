@@ -103,7 +103,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
         "Посмотреть" to "фильмы на потом",
         "Бэкап и синхронизация" to "файл и перенос на другой ТВ",
         "О программе" to "версия, автор, лицензии",
-        "Помощь" to "подсказка по кнопкам",
+        "Помощь" to "функции, ввод данных, перенос",
     )
     val rows: List<String> = when (section) {
         0 -> listOf("pl", "add", "epg", "period", "autostart", "editor", "check", "stats")
@@ -113,7 +113,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
         4 -> model.watchLater.map { "wl:${it.title}" }.ifEmpty { listOf("wl_empty") }
         5 -> listOf("backup", "restore", "sync_tx", "sync_rx")
         6 -> listOf("ab_ver", "ab_author", "ab_gh", "ab_lic")
-        else -> listOf("help")
+        else -> listOf("help", "h_func", "h_pl", "h_epg", "h_sync", "h_backup")
     }
     // строки-параметры: OK делает параметр активным, ◄► меняют значение, OK сохраняет
     fun isParamRow(r: String): Boolean =
@@ -900,9 +900,67 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                             SettingCard(
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
                                 title = "Кнопки пульта в плеере и в гиде",
-                                hint = "все действия: OK, двойное OK, ◄►, ▲▼, BACK — открыть подсказку",
+                                hint = "схема пульта с подсветкой: OK, двойное OK, ◄►, ▲▼, BACK — открыть справку по кнопкам",
                                 focused = !inRail && row == 0,
                                 trailing = "OK",
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            GroupTitle("Основные функции и фишки")
+                            HelpBlock(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[1]),
+                                focused = !inRail && row == 1,
+                                title = "Что умеет drtsTV",
+                                lines = listOf(
+                                    "• Каналы и группы: плейлист M3U/M3U8 или Xtream, несколько плейлистов, логотипы, редактор каналов и групп (скрыть/показать, порядок, переименовать, ★ вручную).",
+                                    "• Телегид (EPG): источник из плейлиста, из списка (epg.one и др.) или свой адрес XMLTV; автообновление по расписанию; матчинг по tvg-id → имени.",
+                                    "• Просмотр: полноэкранный плеер (HLS/TS), плашка канала с текущей/следующей передачей, карточка передачи, список каналов по группам, гид, история ▲▼, избранное ★, список «Посмотреть», архив (catch-up), перемотка, понятные ошибки потока.",
+                                    "• Настройки: привязка кнопок пульта (Mi TV / Mi Box / Xiaomi / Google TV), оформление (тема, часы, прозрачность, акцент, «стекло», вид плашек), плеер (буфер, адаптивный буфер, формат кадра, шаг перемотки), проверка каналов, статистика просмотров, бэкап, синхронизация с другим ТВ, обновление с GitHub.",
+                                ),
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            GroupTitle("Ввод плейлиста и EPG")
+                            HelpBlock(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[2]),
+                                focused = !inRail && row == 2,
+                                title = "Плейлист: порядок добавления",
+                                lines = listOf(
+                                    "1. Настройки → «Плейлист и EPG» → «Добавить плейлист…».",
+                                    "2. Выбери способ: «Ссылка» — вставь URL m3u/m3u8 (есть вставка из буфера), при желании сразу укажи EPG-адрес XMLTV; «Файл» — выбери .m3u/.m3u8 с флешки или «Загрузок» ТВ; «С телефона» — ТВ покажет QR, открой страницу телефоном и выбери файл или введи ссылку / Xtream.",
+                                    "3. «Добавить» — плейлист загрузится и станет активным. Несколько плейлистов переключаются ◄► на верхней карточке раздела; там же «Обновить плейлист» и «…» (тег, удаление).",
+                                ),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            HelpBlock(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[3]),
+                                focused = !inRail && row == 3,
+                                title = "Телепрограмма (EPG): порядок",
+                                lines = listOf(
+                                    "1. «Плейлист и EPG» → «Источник»: авто (по плейлисту), один из списка источников или «Свой адрес» (XMLTV, .xml/.xml.gz).",
+                                    "2. «Обновлять автоматически» — вкл/выкл и период; «Обновить телепрограмму» — сейчас (или значок в углу плеера).",
+                                    "3. Перед применением проверяется, что в источнике есть актуальные передачи; если нет — берётся следующий источник с максимумом программ. Прогресс виден по значку в углу плеера.",
+                                ),
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            GroupTitle("Перенос данных")
+                            HelpBlock(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[4]),
+                                focused = !inRail && row == 4,
+                                title = "Перенос настроек на другой ТВ через телефон",
+                                lines = listOf(
+                                    "1. На первом ТВ: «Бэкап и синхронизация» → «Передать настройки на телефон» — появится QR с кодом доступа. Отсканируй его камерой телефона, нажми «Получить настройки на телефон» — файл drtsTV-sync.json сохранится в «Загрузки».",
+                                    "2. На втором ТВ: «Принять настройки с телефона» — появится свой QR. Отсканируй его тем же телефоном, выбери файл drtsTV-sync.json и нажми «Передать на ТВ».",
+                                    "3. Переносятся настройки, привязки кнопок, избранное ★, список «Посмотреть», статистика просмотров, плейлист и адрес EPG. Каналы и телепрограмма загрузятся заново, приложение перезапустится.",
+                                ),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            HelpBlock(
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[5]),
+                                focused = !inRail && row == 5,
+                                title = "Бэкап и восстановление",
+                                lines = listOf(
+                                    "• «Сохранить бэкап» — файл backupДДММГГ.json в папке /storage/emulated/0/Android/data/com.drts.tv/files/ (или «Android/data/com.drts.tv/files/» в файловом менеджере).",
+                                    "• «Восстановить из бэкапа» — выбрать backup*.json оттуда же: вернутся настройки, плейлисты и статистика, приложение перезапустится.",
+                                ),
                             )
                         }
                     }
@@ -1659,6 +1717,28 @@ private fun SyncWindow(tx: Boolean) {
 
 
 
+
+/** Текстовый блок справки: заголовок и несколько абзацев-пояснений. */
+@Composable
+private fun HelpBlock(modifier: Modifier, title: String, lines: List<String>, focused: Boolean) {
+    Column(
+        modifier
+            .clip(Ui.shape(12.dp))
+            .background(if (focused) C.Panel2 else C.Panel)
+            .then(if (focused) Modifier.border(2.dp, C.Accent.copy(alpha = 0.40f), Ui.shape(12.dp)) else Modifier)
+            .padding(horizontal = 18.dp, vertical = 10.dp)
+    ) {
+        Text(
+            title,
+            color = if (focused) C.Accent else C.Text,
+            fontSize = 16.sp, fontWeight = FontWeight.SemiBold
+        )
+        lines.forEach { l ->
+            Spacer(Modifier.height(4.dp))
+            Text(l, color = C.Text2, fontSize = 13.sp, lineHeight = 18.sp)
+        }
+    }
+}
 
 /** Маленькая иконка QR-кода для категории «Бэкап и синхронизация». */
 @Composable
