@@ -941,17 +941,6 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         }
     }
 
-    /** Забрать настройки с сервера синхронизации другого ТВ в локалке (адрес + код). */
-    suspend fun fetchLanSync(host: String, token: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val h = host.trim().removePrefix("http://").removePrefix("https://").trimEnd('/')
-            val u = "http://" + (if (h.contains(":")) h else "$h:${PairServer.PORT}") + "/sync.json?t=" + token.trim()
-            val body = com.drts.tv.data.Net.getText(u, 20000)
-            if (!body.trimStart().startsWith("{")) error("неверный код или это не drtsTV")
-            body
-        }
-    }
-
     /** Принять синхронизацию по сети (телефон → ТВ) и перезапуститься. */
     fun importSyncAndRestart(txt: String) {
         scope.launch {

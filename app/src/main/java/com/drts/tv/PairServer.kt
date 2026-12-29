@@ -52,7 +52,7 @@ object PairServer {
         model = m
         ctx = c.applicationContext
         pageKind = kind
-        syncToken = if (kind == "net_tx") (100000..999999).random().toString() else ""
+        syncToken = if (kind == "sync_tx") (100000..999999).random().toString() else ""
         status = ""
         thread(isDaemon = true, name = "pair-server") {
             try {
@@ -139,17 +139,15 @@ object PairServer {
                         "file" -> filePage()
                         "sync_tx" -> syncTxPage()
                         "sync_rx" -> syncRxPage()
-                        "net_tx" -> netTxPage()
                         else -> formPage()
                     })
                 method == "GET" && path == "/sync.json" -> {
                     val t = query.split('&').firstOrNull { it.startsWith("t=") }?.substringAfter('=').orEmpty()
-                    if (pageKind == "net_tx" && t != syncToken) {
+                    if (pageKind == "sync_tx" && syncToken.isNotEmpty() && t != syncToken) {
                         status = "Запрос с неверным кодом ($t)"
-                        respond(out, 403, page("Код не подходит", "<p>Введите код, показанный на первом телевизоре. <a href='/'>Назад</a></p>"))
+                        respond(out, 403, page("Код не подходит", "<p>Открой страницу по QR с экрана телевизора. <a href='/'>Назад</a></p>"))
                         return
                     }
-                    if (pageKind == "net_tx") status = "Данные отданы другому ТВ (${model?.syncJson()?.length ?: 0} Б)"
                     val payload = model?.syncJson()
                     if (payload == null) respond(out, 404, page("Нет данных", "<p>Не удалось собрать настройки. <a href='/'>Назад</a></p>"))
                     else respondFile(out, "application/json; charset=utf-8", "drtsTV-sync.json", payload)
@@ -260,23 +258,35 @@ object PairServer {
         )
     }
 
-    /** Страница режима «отдать другому ТВ»: сам сервер отдаёт только по коду, здесь — подсказка. */
-    private fun netTxPage(): String = page(
-        "синхронизация с другим телевизором", """
-            <p class="muted">Сервер синхронизации drtsTV запущен. На втором телевизоре:
-            Настройки → Синхронизация → «Принять с телевизора» и введите адрес ${url.removePrefix("http://")} и код ${syncToken}.</p>
-            <p class="muted">Данные отдаются только по коду (${syncToken}).</p>
-            <a class="btn" href="/sync.json?t=${syncToken}" download="drtsTV-sync.json">Скачать (по коду)</a>
-            """.trimIndent()
-    )
-
-    /** Страница «Передать настройки на телефон»: скачать JSON. */
+    /** Страница «Передать настройки на телефон»: забрать по коду (из QR) и сохранить файл. */
     private fun syncTxPage(): String = page(
         "передача настроек", """
-            <p class="muted">Скачай файл настроек этого телевизора. Затем на втором телевизоре:
-            Настройки → Синхронизация → «Принять с телефона» и загрузи этот файл.</p>
-            <a class="btn" href="/sync.json" download="drtsTV-sync.json">Скачать настройки drtsTV</a>
-            <p class="muted">Внутри: настройки и привязки кнопок, избранные каналы ★, список «Посмотреть», статистика просмотров, плейлист и адрес телепрограммы (EPG).</p>
+            <p class="muted">Шаг 1. Нажми кнопку — телефон получит настройки этого телевизора и сохранит файл <b>drtsTV-sync.json</b>.</p>
+            <button id="get">Получить настройки на телефон</button>
+            <p id="st" class="ok"></p>
+            <p class="muted">Шаг 2. На втором телевизоре: Настройки → Бэкап и синхронизация → «Принять с телефона»,
+            отсканируй его QR и выбери этот файл — там применятся настройки, появятся плейлист и EPG.</p>
+            <p class="muted">Внутри: настройки и привязки кнопок, избранные каналы ★, список «Посмотреть», статистика просмотров,
+            плейлист и адрес телепрограммы (EPG).</p>
+            <script>
+            var tok = "${syncToken}";
+            document.getElementById('get').onclick = function () {
+              var st = document.getElementById('st');
+              st.textContent = 'Получаю настройки…';
+              fetch('/sync.json?t=' + tok).then(function (r) { if (!r.ok) throw new Error('неверный код'); return r.text(); })
+                .then(function (t) {
+                  var b = new Blob([t], { type: 'application/json' });
+                  var a = document.createElement('a');
+                  a.href = URL.createObjectURL(b);
+                  a.download = 'drtsTV-sync.json';
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  st.textContent = 'Файл drtsTV-sync.json сохранён на телефон. Теперь отсканируй QR второго телевизора.';
+                })
+                .catch(function (e) { st.textContent = 'Ошибка: ' + e.message; });
+            };
+            </script>
             """.trimIndent()
     )
 
@@ -456,7 +466,8 @@ object PairServer {
         button:active{opacity:.8}
         .muted{color:#9AA0A6;font-size:14px}
         .ok{color:#7CC4FF;font-weight:600}
-        a{color:#3EA6FF}\n        a.btn{display:block;text-align:center;margin:14px 0;padding:15px;border-radius:12px;background:#3EA6FF;color:#0B0D10;font-weight:700;text-decoration:none}
+        a{color:#3EA6FF}
+        a.btn{display:inline-block;text-align:center;margin:12px 6px 6px 0;padding:13px 18px;border-radius:10px;background:#3EA6FF;color:#0B0D10;font-weight:700;text-decoration:none}
     """.trimIndent()
 }
 

@@ -99,8 +99,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
         "Плеер" to "перемотка, буфер, кадр",
         "Управление" to "кнопки пульта",
         "Посмотреть" to "фильмы на потом",
-        "Бэкап" to "сохранить, восстановить",
-        "Синхронизация" to "настройки и избранное между ТВ",
+        "Бэкап и синхронизация" to "файл и перенос на другой ТВ",
         "О программе" to "версия, автор, лицензии",
         "Помощь" to "подсказка по кнопкам",
     )
@@ -110,9 +109,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
         2 -> listOf("seek", "buf", "adapt", "frame")
         3 -> listOf("scheme") + BIND_ACTIONS.map { "bind_" + it.key }
         4 -> model.watchLater.map { "wl:${it.title}" }.ifEmpty { listOf("wl_empty") }
-        5 -> listOf("backup", "restore")
-        6 -> listOf("sync_tx", "sync_rx", "net_tx", "net_rx")
-        7 -> listOf("ab_ver", "ab_author", "ab_gh", "ab_lic")
+        5 -> listOf("backup", "restore", "sync_tx", "sync_rx")
+        6 -> listOf("ab_ver", "ab_author", "ab_gh", "ab_lic")
         else -> listOf("help")
     }
     // строки-параметры: OK делает параметр активным, ◄► меняют значение, OK сохраняет
@@ -226,7 +224,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
         "epg" -> EPG_SOURCES.size
         "clock" -> CLOCK_MODES.size
         "check" -> 2
-        "sync_tx", "sync_rx", "net_tx", "net_rx" -> 1
+        "sync_tx", "sync_rx" -> 1
         else -> 0
     }
 
@@ -272,7 +270,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
             }
             "check" -> if (sel == 0) checkToggle() else win = null
             "lic" -> win = null
-            "sync_tx", "sync_rx", "net_tx" -> win = null
+            "sync_tx", "sync_rx" -> win = null
         }
     }
 
@@ -299,8 +297,6 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
             "restore" -> { restoreMsg = ""; restoring = true }
             "sync_tx" -> { PairServer.start(model, ctx, "sync_tx"); openWin("sync_tx") }
             "sync_rx" -> { PairServer.start(model, ctx, "sync_rx"); openWin("sync_rx") }
-            "net_tx" -> { PairServer.start(model, ctx, "net_tx"); openWin("net_tx") }
-            "net_rx" -> openWin("net_rx")
             "stats" -> onStats()
             "ab_ver" -> {
                 if (updMsg.startsWith("проверяю")) {} else {
@@ -340,7 +336,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
             delay(250)
         }
     }
-    LaunchedEffect(win) { if (win != "sync_tx" && win != "sync_rx" && win != "net_tx") PairServer.stop() }
+    LaunchedEffect(win) { if (win != "sync_tx" && win != "sync_rx") PairServer.stop() }
     DisposableEffect(Unit) { onDispose { PairServer.stop() } }
     DisposableEffect(win, showHelp) {
         val token = BackHub.push {
@@ -411,7 +407,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                 }
                 if (win != null) {
                     // своё окно с полем ввода — там работает обычный Compose-фокус
-                    if (win == "epg_custom" || win == "pl_tag" || win == "net_rx") return@onPreviewKeyEvent false
+                    if (win == "epg_custom" || win == "pl_tag") return@onPreviewKeyEvent false
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent true
                     val n = winCount()
                     when (code) {
@@ -513,7 +509,15 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
 
             Row(Modifier.fillMaxSize()) {
                 // ---------- разделы ----------
-                Column(Modifier.width(300.dp)) {
+                val railScroll = rememberScrollState()
+                val railStepPx = with(androidx.compose.ui.platform.LocalDensity.current) { 76.dp.toPx() }
+                LaunchedEffect(section, inRail) {
+                    if (inRail) {
+                        val target = (section * railStepPx).toInt().coerceIn(0, railScroll.maxValue)
+                        railScroll.animateScrollTo(target)
+                    }
+                }
+                Column(Modifier.width(300.dp).verticalScroll(railScroll)) {
                     sections.forEachIndexed { i, (name, sub2) ->
                         val on = i == section
                         val railFocus = inRail && on
@@ -526,13 +530,19 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                 .then(if (railFocus) Modifier.border(2.dp, C.Accent, Ui.shape(12.dp)) else Modifier)
                                 .padding(horizontal = 18.dp, vertical = 11.dp)
                         ) {
-                            Text(
-                                name,
-                                color = if (on) C.Text else C.Text2,
-                                fontSize = 17.sp,
-                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (name.startsWith("Бэкап")) {
+                                    QrMiniIcon(color = if (on) C.Accent else C.Text2, size = 20.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                Text(
+                                    name,
+                                    color = if (on) C.Text else C.Text2,
+                                    fontSize = 17.sp,
+                                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Text(sub2, color = C.Text2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
@@ -824,42 +834,25 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                 focused = !inRail && row == 1,
                                 trailing = "OK",
                             )
-                        }
-                        6 -> {
-                            GroupTitle("Синхронизация с другим телевизором")
-                            SettingCard(
-                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
-                                title = "Передать настройки на телефон",
-                                hint = "QR-код: телефон скачивает файл с настройками, привязками кнопок, избранным ★, списком «Посмотреть», плейлистом и настройками EPG",
-                                focused = !inRail && row == 0,
-                                trailing = "OK",
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            SettingCard(
-                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[1]),
-                                title = "Принять настройки с телефона",
-                                hint = "QR-код: загрузить файл синхронизации с первого ТВ — настройки, избранное, плейлист и EPG применятся, каналы загрузятся, приложение перезапустится",
-                                focused = !inRail && row == 1,
-                                trailing = "OK",
-                            )
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(12.dp))
+                            GroupTitle("Синхронизация · другой телевизор через телефон")
                             SettingCard(
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[2]),
-                                title = "Отдать на телевизор по сети",
-                                hint = "этот ТВ — сервер синхронизации в локальной сети: показывает адрес и код доступа, второй ТВ забирает настройки, избранное, плейлист и EPG по коду",
+                                title = "Передать настройки на телефон",
+                                hint = "QR-код: отсканируй телефоном → на странице «Получить настройки» → файл drtsTV-sync.json сохранится на телефон; на втором ТВ — «Принять» и его QR",
                                 focused = !inRail && row == 2,
                                 trailing = "OK",
                             )
                             Spacer(Modifier.height(8.dp))
                             SettingCard(
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[3]),
-                                title = "Принять с телевизора по сети",
-                                hint = "ввести адрес и код с первого ТВ — настройки, избранное, плейлист и EPG применятся, каналы загрузятся, приложение перезапустится",
+                                title = "Принять настройки с телефона",
+                                hint = "QR-код: отсканируй телефоном → выбери файл drtsTV-sync.json, скачанный с первого ТВ — настройки, избранное, плейлист и EPG применятся, каналы загрузятся, приложение перезапустится",
                                 focused = !inRail && row == 3,
                                 trailing = "OK",
                             )
                         }
-                        7 -> {
+                        6 -> {
                             GroupTitle("drtsTV")
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 androidx.compose.foundation.Image(
@@ -942,8 +935,6 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
             "clock" -> ClockWindow(model = model, sel = winSel)
             "sync_tx" -> SyncWindow(tx = true)
             "sync_rx" -> SyncWindow(tx = false)
-            "net_tx" -> SyncLanTxWindow()
-            "net_rx" -> SyncLanRxWindow(model, onClose = { winSel = 0; okLock = SystemClock.uptimeMillis() + 350; win = null })
             "lic" -> LicWindow()
         }
         if (showHelp) RemoteHelpOverlay(model.osdAlpha, preset = REMOTE_PRESETS[model.remotePreset])
@@ -1624,7 +1615,7 @@ internal fun WinButton(
 /** Окно синхронизации через телефон: QR на локальный сервер ТВ + статус. */
 @Composable
 private fun SyncWindow(tx: Boolean) {
-    val purl = PairServer.url
+    val purl = if (tx && PairServer.syncToken.isNotEmpty()) PairServer.url + "/#t=" + PairServer.syncToken else PairServer.url
     Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
         Column(
             Modifier
@@ -1639,8 +1630,8 @@ private fun SyncWindow(tx: Boolean) {
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                if (tx) "Сканируй QR телефоном и скачай файл — он понадобится на втором телевизоре в разделе «Синхронизация → Принять настройки с телефона»."
-                else "Сканируй QR телефоном и выбери файл drtsTV-sync.json, скачанный на первом телевизоре. Настройки, избранное, плейлист и EPG применятся, каналы загрузятся, приложение перезапустится.",
+                if (tx) "Шаг 1. Отсканируй QR телефоном → нажми «Получить настройки на телефон» → файл drtsTV-sync.json сохранится. Шаг 2. На втором ТВ открой «Принять настройки с телефона», отсканируй его QR и выбери этот файл."
+                else "Отсканируй QR телефоном → выбери файл drtsTV-sync.json, скачанный на первом ТВ. Настройки, избранное, плейлист и EPG применятся, каналы загрузятся, приложение перезапустится.",
                 color = C.Text2, fontSize = 13.sp, lineHeight = 18.sp
             )
             Spacer(Modifier.height(14.dp))
@@ -1649,9 +1640,14 @@ private fun SyncWindow(tx: Boolean) {
                 Spacer(Modifier.width(18.dp))
                 Column(Modifier.weight(1f)) {
                     if (purl.isNotBlank()) {
-                        Text("Открой на телефоне:", color = C.Text2, fontSize = 13.sp)
-                        Spacer(Modifier.height(4.dp))
-                        Text(purl, color = C.Accent, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text("Отсканируй QR камерой телефона:", color = C.Text2, fontSize = 13.sp)
+                        if (PairServer.syncToken.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "код доступа: " + PairServer.syncToken,
+                                color = C.Text2, fontSize = 13.sp
+                            )
+                        }
                     } else {
                         Text("Поднимаю локальный сервер…", color = C.Text2, fontSize = 14.sp)
                     }
@@ -1668,121 +1664,30 @@ private fun SyncWindow(tx: Boolean) {
 }
 
 
-/** Окно «Отдать на телевизор по сети»: адрес сервера и код доступа. */
+
+
+/** Маленькая иконка QR-кода для категории «Бэкап и синхронизация». */
 @Composable
-private fun SyncLanTxWindow() {
-    val purl = PairServer.url.removePrefix("http://")
-    val tok = PairServer.syncToken
-    Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
-        Column(
-            Modifier
-                .width(860.dp)
-                .clip(Ui.shape(16.dp)).background(C.Panel2)
-                .border(1.dp, C.Border, Ui.shape(16.dp))
-                .padding(horizontal = 24.dp, vertical = 18.dp)
-        ) {
-            Text("Синхронизация по локальной сети", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "На втором телевизоре: Настройки → Синхронизация → «Принять с телевизора по сети» и введите адрес и код.",
-                color = C.Text2, fontSize = 13.sp, lineHeight = 18.sp
-            )
-            Spacer(Modifier.height(16.dp))
-            if (purl.isNotBlank() && tok.isNotBlank()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Адрес", color = C.Text2, fontSize = 13.sp)
-                        Spacer(Modifier.height(4.dp))
-                        Text(purl, color = C.Text, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("Код доступа", color = C.Text2, fontSize = 13.sp)
-                        Spacer(Modifier.height(4.dp))
-                        Text(tok, color = C.Accent, fontSize = 44.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            } else {
-                Text("Поднимаю локальный сервер…", color = C.Text2, fontSize = 14.sp)
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                if (PairServer.status.isNotEmpty()) PairServer.status
-                else "Отдаются настройки, привязки кнопок, избранное ★, «Посмотреть», статистика, плейлист и EPG. Данные отдаются только по коду.",
-                color = if (PairServer.status.isNotEmpty()) C.Accent else C.Text2, fontSize = 13.sp
-            )
-            Spacer(Modifier.height(12.dp))
-            Text("OK / BACK — закрыть", color = C.Text2.copy(alpha = 0.7f), fontSize = 12.sp)
+private fun QrMiniIcon(color: Color, size: androidx.compose.ui.unit.Dp) {
+    Canvas(Modifier.size(size)) {
+        val u = this.size.width / 7f
+        fun sq(x: Int, y: Int, n: Int) {
+            drawRect(color, Offset(x * u, y * u), androidx.compose.ui.geometry.Size(n * u, n * u))
         }
-    }
-}
-
-/** Окно «Принять с телевизора по сети»: адрес и код с первого ТВ. */
-@Composable
-private fun SyncLanRxWindow(model: AppModel, onClose: () -> Unit) {
-    var input by remember { mutableStateOf("") }
-    var err by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    val focus = remember { FocusRequester() }
-    var gotFocus by remember { mutableStateOf(false) }
-    val cb = LocalClipboardManager.current
-    val chScope = rememberCoroutineScope()
-    grabFocus(focus, gotFocus)
-
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedTextColor = C.Text, unfocusedTextColor = C.Text,
-        focusedBorderColor = C.Accent, unfocusedBorderColor = C.Border,
-        cursorColor = C.Accent,
-        focusedContainerColor = C.Panel, unfocusedContainerColor = C.Panel,
-        focusedPlaceholderColor = C.Text2, unfocusedPlaceholderColor = C.Text2,
-    )
-
-    Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
-        Column(
-            Modifier
-                .width(900.dp)
-                .clip(Ui.shape(16.dp)).background(C.Panel2)
-                .border(1.dp, C.Border, Ui.shape(16.dp))
-                .padding(horizontal = 24.dp, vertical = 18.dp)
-        ) {
-            Text("Принять с телевизора по сети", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "Введите адрес и код с первого ТВ, например: 192.168.1.102 123456",
-                color = C.Text2, fontSize = 13.sp
-            )
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(
-                value = input, onValueChange = { input = it; err = null },
-                singleLine = true, colors = fieldColors, shape = Ui.shape(10.dp),
-                placeholder = { Text("192.168.1.102 123456") },
-                modifier = Modifier.onFocusChanged { gotFocus = it.isFocused }.focusRequester(focus).fillMaxWidth()
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                WinButton("Вставить из буфера") {
-                    val t = cb.getText()?.text?.trim().orEmpty()
-                    if (t.isNotEmpty()) { input = t; err = null }
-                }
-                Spacer(Modifier.width(10.dp))
-                WinButton(if (busy) "Забираю…" else "Принять", primary = true) {
-                    if (busy) return@WinButton
-                    val arr = input.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-                    if (arr.size < 2) { err = "Нужны адрес и код: 192.168.1.102 123456"; return@WinButton }
-                    err = null; busy = true
-                    chScope.launch {
-                        val r = model.fetchLanSync(arr[0], arr[1])
-                        busy = false
-                        r.fold(
-                            onSuccess = { body -> model.importSyncAndRestart(body); onClose() },
-                            onFailure = { err = it.message ?: "не удалось получить данные" }
-                        )
-                    }
-                }
-                Spacer(Modifier.width(10.dp))
-                WinButton("Отмена") { onClose() }
-                Spacer(Modifier.width(14.dp))
-                err?.let { Text(it, color = Color(0xFFFF6B6B), fontSize = 13.sp) }
-            }
+        fun finder(x: Int, y: Int) {
+            drawRect(color, Offset(x * u, y * u), androidx.compose.ui.geometry.Size(3 * u, 3 * u))
+            drawRect(Color.Transparent, Offset((x + 1) * u, (y + 1) * u), androidx.compose.ui.geometry.Size(u, u), style = androidx.compose.ui.graphics.drawscope.Stroke())
+            drawCircle(Color(0xFF15181C), 0.65f * u, Offset((x + 1.5f) * u, (y + 1.5f) * u))
         }
+        // три «глазка» QR + пара точек данных
+        drawRect(color, Offset(0f, 0f), androidx.compose.ui.geometry.Size(3 * u, 3 * u))
+        drawCircle(Color(0xFF15181C), 0.75f * u, Offset(1.5f * u, 1.5f * u))
+        sq(4, 0, 1); sq(5, 0, 1); sq(6, 0, 1)
+        sq(4, 1, 1); sq(6, 1, 1)
+        sq(4, 2, 1); sq(5, 2, 1); sq(6, 2, 1)
+        sq(0, 4, 1); sq(1, 4, 1); sq(2, 4, 1)
+        sq(0, 5, 1); sq(2, 5, 1)
+        sq(0, 6, 1); sq(1, 6, 1); sq(2, 6, 1)
+        sq(4, 4, 1); sq(5, 5, 1); sq(6, 4, 1); sq(4, 6, 1); sq(6, 6, 1)
     }
 }
