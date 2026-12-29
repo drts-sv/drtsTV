@@ -935,7 +935,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                 focused = !inRail && row == 3,
                                 title = "Телепрограмма (EPG): порядок",
                                 lines = listOf(
-                                    "1. «Плейлист и EPG» → «Источник»: авто (по плейлисту), один из списка источников или «Свой адрес» (XMLTV, .xml/.xml.gz).",
+                                    "1. «Плейлист и EPG» → «Источник»: авто (по плейлисту), один из списка источников или «Свой адрес» (XMLTV, .xml/.xml.gz) — адрес можно ввести вручную, вставить из буфера или передать с телефона по QR.",
                                     "2. «Обновлять автоматически» — вкл/выкл и период; «Обновить телепрограмму» — сейчас (или значок в углу плеера).",
                                     "3. Перед применением проверяется, что в источнике есть актуальные передачи; если нет — берётся следующий источник с максимумом программ. Прогресс виден по значку в углу плеера.",
                                 ),
@@ -1446,6 +1446,14 @@ private fun ClockSample(mode: Int) {
 private fun EpgCustomWindow(model: AppModel, onClose: () -> Unit) {
     var url by remember { mutableStateOf(model.epgCustom) }
     var err by remember { mutableStateOf<String?>(null) }
+    var qr by remember { mutableStateOf(false) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(qr) { if (qr) PairServer.start(model, ctx, "epg") else PairServer.stop() }
+    DisposableEffect(Unit) { onDispose { PairServer.stop() } }
+    // адрес пришёл с телефона — окно закрывается само
+    LaunchedEffect(PairServer.status) {
+        if (qr && PairServer.status.startsWith("Принято с телефона: EPG")) onClose()
+    }
     val focus = remember { FocusRequester() }
     var gotFocus by remember { mutableStateOf(false) }
     val cb = LocalClipboardManager.current
@@ -1478,11 +1486,37 @@ private fun EpgCustomWindow(model: AppModel, onClose: () -> Unit) {
                 modifier = Modifier.onFocusChanged { gotFocus = it.isFocused }.focusRequester(focus).fillMaxWidth()
             )
             Spacer(Modifier.height(12.dp))
+            if (qr) {
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val purl = PairServer.url
+                    if (purl.isNotEmpty()) {
+                        QrImage(purl, 170)
+                        Spacer(Modifier.width(18.dp))
+                        Column {
+                            Text("Отсканируй QR телефоном", color = C.Text2, fontSize = 13.sp)
+                            Spacer(Modifier.height(3.dp))
+                            Text(purl, color = C.Accent, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Text("вставь адрес EPG на странице — сохранится и обновится само", color = C.Text2, fontSize = 12.sp)
+                            if (PairServer.status.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(PairServer.status, color = C.Accent, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    } else {
+                        Text("Поднимаю сервер… если долго — проверь сеть на ТВ", color = Color(0xFFFFB4B4), fontSize = 13.sp)
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 WinButton("Вставить из буфера") {
                     val t = cb.getText()?.text?.trim().orEmpty()
                     if (t.isNotEmpty()) url = t
                 }
+                Spacer(Modifier.width(10.dp))
+                WinButton(if (qr) "Скрыть QR" else "С телефона по QR") { qr = !qr }
                 Spacer(Modifier.width(10.dp))
                 WinButton("Сохранить и обновить", primary = true) {
                     val u = url.trim()

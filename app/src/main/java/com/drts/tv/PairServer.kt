@@ -139,6 +139,7 @@ object PairServer {
                         "file" -> filePage()
                         "sync_tx" -> syncTxPage()
                         "sync_rx" -> syncRxPage()
+                        "epg" -> epgPage()
                         else -> formPage()
                     })
                 method == "GET" && path == "/sync.json" -> {
@@ -231,6 +232,14 @@ object PairServer {
                 main.post { m.addM3u(u, epg) }
                 status = "Принято с телефона: $u"
                 return done("Ссылка передана на ТВ: $u")
+            }
+            "epg" -> {
+                val u = f["url"].orEmpty().trim()
+                if (!(u.startsWith("http://") || u.startsWith("https://")))
+                    return page("Не хватает данных", "<p>Нужна ссылка http://… или https://…. <a href='/'>Назад</a></p>")
+                main.post { m.applyEpgCustom(u) }
+                status = "Принято с телефона: EPG $u"
+                return done("Адрес телепрограммы передан на ТВ: $u")
             }
             else -> return page("Неизвестный тип", "<p><a href='/'>Назад</a></p>")
         }
@@ -406,6 +415,20 @@ object PairServer {
                 .catch(function (err) { st.textContent = 'Ошибка сети: ' + err; });
             };
             </script>
+            """.trimIndent()
+    )
+
+    /** Страница «свой источник EPG с телефона»: одно поле — адрес XMLTV. */
+    private fun epgPage(): String = page(
+        "свой источник телепрограммы", """
+            <p class="muted">Вставь адрес XMLTV — ссылку, .xml или .xml.gz. Телевизор сохранит его как источник EPG и обновит программу.</p>
+            <form method="post" action="/add">
+              <input type="hidden" name="kind" value="epg">
+              <label>Адрес EPG (XMLTV)
+                <input name="url" type="url" autocapitalize="off" autocomplete="off" placeholder="http://epg.one/epg2.xml" required>
+              </label>
+              <button type="submit">Сохранить и обновить на ТВ</button>
+            </form>
             """.trimIndent()
     )
 
