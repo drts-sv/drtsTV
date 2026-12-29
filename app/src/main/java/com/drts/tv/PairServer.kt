@@ -37,7 +37,7 @@ object PairServer {
     var running by mutableStateOf(false); private set
     var url by mutableStateOf(""); private set
     var status by mutableStateOf(""); private set
-    /** Код доступа для синхронизации ТВ↔ТВ (pageKind == "net_tx"); пусто — без кода (режим телефона). */
+    /** Код доступа для передачи настроек (pageKind == "sync_tx"): /sync.json отдаётся только с ?t=код. */
     var syncToken by mutableStateOf(""); private set
 
     private var sock: ServerSocket? = null
