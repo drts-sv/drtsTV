@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -43,6 +44,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -531,10 +533,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                 .padding(horizontal = 18.dp, vertical = 11.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (name.startsWith("Бэкап")) {
-                                    QrMiniIcon(color = if (on) C.Accent else C.Text2, size = 20.dp)
-                                    Spacer(Modifier.width(8.dp))
-                                }
+                                SecIcon(i, if (on) C.Accent else C.Text2, 20.dp)
+                                Spacer(Modifier.width(9.dp))
                                 Text(
                                     name,
                                     color = if (on) C.Text else C.Text2,
@@ -819,7 +819,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
                                 title = "Сохранить бэкап настроек в файл",
                                 hint = backupMsg.ifBlank {
-                                    "все настройки, плейлист с EPG, кнопки и статистика → backupДДММГГ.json в папке приложения"
+                                    "все настройки, плейлист с EPG, кнопки и статистика → файл backupДДММГГ.json в папке Android/data/com.drts.tv/files/ на этом ТВ"
                                 },
                                 focused = !inRail && row == 0,
                                 trailing = "OK",
@@ -829,7 +829,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[1]),
                                 title = "Восстановить из бэкапа…",
                                 hint = restoreMsg.ifBlank {
-                                    "выбрать файл backup*.json и вернуть настройки, плейлисты и статистику (приложение перезапустится)"
+                                    "выбрать файл backup*.json из Android/data/com.drts.tv/files/ и вернуть настройки, плейлисты и статистику (приложение перезапустится)"
                                 },
                                 focused = !inRail && row == 1,
                                 trailing = "OK",
@@ -1618,7 +1618,8 @@ private fun SyncWindow(tx: Boolean) {
     val purl = if (tx && PairServer.syncToken.isNotEmpty()) PairServer.url + "/#t=" + PairServer.syncToken else PairServer.url
     Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
         Column(
-            Modifier
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
                 .width(820.dp)
                 .clip(Ui.shape(16.dp)).background(C.Panel2)
                 .border(1.dp, C.Border, Ui.shape(16.dp))
@@ -1626,36 +1627,29 @@ private fun SyncWindow(tx: Boolean) {
         ) {
             Text(
                 if (tx) "Передать настройки на телефон" else "Принять настройки с телефона",
-                color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold
+                color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(6.dp))
             Text(
                 if (tx) "Шаг 1. Отсканируй QR телефоном → нажми «Получить настройки на телефон» → файл drtsTV-sync.json сохранится. Шаг 2. На втором ТВ открой «Принять настройки с телефона», отсканируй его QR и выбери этот файл."
                 else "Отсканируй QR телефоном → выбери файл drtsTV-sync.json, скачанный на первом ТВ. Настройки, избранное, плейлист и EPG применятся, каналы загрузятся, приложение перезапустится.",
-                color = C.Text2, fontSize = 13.sp, lineHeight = 18.sp
+                color = C.Text2, fontSize = 13.sp, lineHeight = 18.sp, textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(14.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (purl.isNotBlank()) QrImage(purl, 200)
-                Spacer(Modifier.width(18.dp))
-                Column(Modifier.weight(1f)) {
-                    if (purl.isNotBlank()) {
-                        Text("Отсканируй QR камерой телефона:", color = C.Text2, fontSize = 13.sp)
-                        if (PairServer.syncToken.isNotEmpty()) {
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "код доступа: " + PairServer.syncToken,
-                                color = C.Text2, fontSize = 13.sp
-                            )
-                        }
-                    } else {
-                        Text("Поднимаю локальный сервер…", color = C.Text2, fontSize = 14.sp)
-                    }
-                    if (PairServer.status.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(PairServer.status, color = C.Accent, fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    }
+            if (purl.isNotBlank()) {
+                QrImage(purl, 230)
+                Spacer(Modifier.height(10.dp))
+                Text("Отсканируй QR камерой телефона", color = C.Text2, fontSize = 13.sp)
+                if (PairServer.syncToken.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text("код доступа: " + PairServer.syncToken, color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 }
+            } else {
+                Text("Поднимаю локальный сервер…", color = C.Text2, fontSize = 14.sp)
+            }
+            if (PairServer.status.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(PairServer.status, color = C.Accent, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             }
             Spacer(Modifier.height(12.dp))
             Text("OK / BACK — закрыть", color = C.Text2.copy(alpha = 0.7f), fontSize = 12.sp)
@@ -1689,5 +1683,61 @@ private fun QrMiniIcon(color: Color, size: androidx.compose.ui.unit.Dp) {
         sq(0, 5, 1); sq(2, 5, 1)
         sq(0, 6, 1); sq(1, 6, 1); sq(2, 6, 1)
         sq(4, 4, 1); sq(5, 5, 1); sq(6, 4, 1); sq(4, 6, 1); sq(6, 6, 1)
+    }
+}
+
+
+/** Иконки разделов настроек (Canvas, один цвет). */
+@Composable
+private fun SecIcon(idx: Int, color: Color, size: Dp) {
+    if (idx == 5) { QrMiniIcon(color, size); return }
+    if (idx == 6 || idx == 7) {
+        Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                drawCircle(color, radius = this.size.minDimension / 2f - 1.5f, style = Stroke(width = 1.8f))
+            }
+            Text(if (idx == 6) "i" else "?", color = color, fontSize = (size.value * 0.62f).sp, fontWeight = FontWeight.Bold)
+        }
+        return
+    }
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        when (idx) {
+            0 -> { // список каналов
+                for (i in 0..2) {
+                    val y = h * (0.20f + 0.28f * i)
+                    drawRect(color, Offset(w * 0.06f, y), Size(w * 0.13f, h * 0.12f))
+                    drawRect(color, Offset(w * 0.28f, y + h * 0.025f), Size(w * 0.66f, h * 0.07f))
+                }
+            }
+            1 -> { // палитра
+                drawCircle(color, w * 0.40f, Offset(w / 2f, h / 2f), style = Stroke(width = w * 0.09f))
+                drawCircle(color, w * 0.062f, Offset(w * 0.34f, h * 0.36f))
+                drawCircle(color, w * 0.062f, Offset(w * 0.62f, h * 0.33f))
+                drawCircle(color, w * 0.062f, Offset(w * 0.66f, h * 0.63f))
+            }
+            2 -> { // play
+                val p = Path()
+                p.moveTo(w * 0.27f, h * 0.17f)
+                p.lineTo(w * 0.83f, h * 0.5f)
+                p.lineTo(w * 0.27f, h * 0.83f)
+                p.close()
+                drawPath(p, color)
+            }
+            3 -> { // пульт
+                drawRoundRect(color, Offset(w * 0.22f, h * 0.05f), Size(w * 0.56f, h * 0.90f), CornerRadius(w * 0.14f), style = Stroke(width = w * 0.08f))
+                drawCircle(color, w * 0.15f, Offset(w * 0.5f, h * 0.40f))
+                drawRect(color, Offset(w * 0.39f, h * 0.68f), Size(w * 0.22f, h * 0.075f))
+            }
+            4 -> { // глаз
+                val p = Path()
+                p.moveTo(w * 0.05f, h * 0.5f)
+                p.quadraticBezierTo(w * 0.5f, h * 0.02f, w * 0.95f, h * 0.5f)
+                p.quadraticBezierTo(w * 0.5f, h * 0.98f, w * 0.05f, h * 0.5f)
+                drawPath(p, color, style = Stroke(width = w * 0.085f))
+                drawCircle(color, w * 0.16f, Offset(w * 0.5f, h * 0.5f))
+            }
+        }
     }
 }
