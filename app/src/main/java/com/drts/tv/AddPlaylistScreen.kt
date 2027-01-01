@@ -189,6 +189,14 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                     )
                     Spacer(Modifier.height(8.dp))
                     RailCat(
+                        title = "Принять настройки",
+                        hint = "с другого ТВ через телефон (QR)",
+                        active = mode == "SYNC",
+                        onFocus = { mode = "SYNC"; pairMode = "sync_rx"; localError = null },
+                        onClick = { mode = "SYNC"; pairMode = "sync_rx"; localError = null },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    RailCat(
                         title = "EPG",
                         hint = "адрес телепрограммы (необязательно)",
                         active = mode == "EPG",
@@ -280,6 +288,19 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
                         )
                     }
 
+                    if (mode == "SYNC") {
+                        Text(
+                            "Перенос с другого телевизора: на первом ТВ — Настройки → «Бэкап и синхронизация» → «Передать настройки на телефон» (QR → кнопка «Получить настройки на телефон» → файл drtsTV-sync.json). Здесь отсканируй QR телефоном, выбери этот файл и нажми «Передать на ТВ»; на ТВ подтверди приём пультом — настройки, плейлист и EPG применятся, приложение перезапустится.",
+                            color = C.Text2, fontSize = 13.sp, lineHeight = 18.sp
+                        )
+                        if (pairMode == "sync_rx") {
+                            PairBlock(
+                                "Приём настроек с телефона",
+                                "Отсканируй QR телефоном → выбери файл drtsTV-sync.json → «Передать на ТВ». Потом подтверди приём на ТВ (OK)."
+                            )
+                        }
+                    }
+
                     if (mode == "XTREAM") {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Быстрый выбор:", color = C.Text2, fontSize = 13.sp)
@@ -320,7 +341,7 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
 
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (mode != "FILE" && mode != "EPG") {
+                if (mode == "LINK" || mode == "XTREAM") {
                     FocusButton(
                         text = "Проверить и добавить",
                         primary = true,
