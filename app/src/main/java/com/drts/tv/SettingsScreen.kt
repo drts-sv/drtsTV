@@ -107,8 +107,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
         "Управление" to "кнопки пульта",
         "Посмотреть" to "фильмы на потом",
         "Бэкап и синхронизация" to "файл и перенос на другой ТВ",
-        "О программе" to "версия, автор, лицензии",
         "Помощь" to "функции, ввод данных, перенос",
+        "О программе" to "версия, автор, лицензии",
     )
     val rows: List<String> = when (section) {
         0 -> listOf("pl", "add", "epg", "period", "autostart", "editor", "check", "stats")
@@ -117,8 +117,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
         3 -> listOf("scheme") + BIND_ACTIONS.map { "bind_" + it.key }
         4 -> model.watchLater.map { "wl:${it.title}" }.ifEmpty { listOf("wl_empty") }
         5 -> listOf("backup", "restore", "sync_tx", "sync_rx")
-        6 -> listOf("ab_ver", "ab_author", "ab_gh", "ab_lic")
-        else -> listOf("help", "h_func", "h_pl", "h_epg", "h_sync", "h_backup")
+        6 -> listOf("help", "h_func", "h_pl", "h_epg", "h_sync", "h_backup")
+        else -> listOf("ab_ver", "ab_author", "ab_gh", "ab_lic")
     }
     // строки-параметры: OK делает параметр активным, ◄► меняют значение, OK сохраняет
     fun isParamRow(r: String): Boolean =
@@ -1863,7 +1863,7 @@ private fun SecIcon(idx: Int, color: Color, size: Dp) {
             Canvas(Modifier.fillMaxSize()) {
                 drawCircle(color, radius = this.size.minDimension / 2f - 1.5f, style = Stroke(width = 1.8f))
             }
-            Text(if (idx == 6) "i" else "?", color = color, fontSize = (size.value * 0.62f).sp, fontWeight = FontWeight.Bold)
+            Text(if (idx == 7) "i" else "?", color = color, fontSize = (size.value * 0.62f).sp, fontWeight = FontWeight.Bold)
         }
         return
     }
