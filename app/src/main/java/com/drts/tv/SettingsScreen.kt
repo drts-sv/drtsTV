@@ -138,6 +138,9 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
     var bufRecText by remember { mutableStateOf("") }
     var restoring by remember { mutableStateOf(false) }
     var updMsg by remember { mutableStateOf("") }
+    var updInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updApk by remember { mutableStateOf<java.io.File?>(null) }
+    var updBusy by remember { mutableStateOf(false) }
 
     // номер прогона проверки: отменённый прогон в своём finally не должен гасить флаг нового
     var chRun by remember { mutableIntStateOf(0) }
@@ -320,18 +323,53 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
             "sync_rx" -> { PairServer.start(model, ctx, "sync_rx"); openWin("sync_rx") }
             "stats" -> onStats()
             "ab_ver" -> {
-                if (updMsg.startsWith("проверяю")) {} else {
-                    updMsg = "проверяю…"
-                    chScope.launch {
-                        val r = model.checkUpdate()
-                        updMsg = r.fold(
-                            onSuccess = { u ->
-                                if (u.tag.isBlank()) "нет релизов на GitHub"
-                                else if (u.newer) "доступна версия ${u.tag} — ${u.url}"
-                                else "установлена последняя версия (${BuildConfig.VERSION_NAME})"
-                            },
-                            onFailure = { "не удалось проверить (${it.message ?: "нет сети"})" }
-                        )
+                if (updBusy) {} else {
+                    val u = updInfo
+                    val apk = updApk
+                    when {
+                        // уже проверяли, APK скачан — открываем установщик
+                        u != null && u.newer && !u.apkUrl.isNullOrBlank() && apk != null && apk.exists() -> {
+                            val err = installUpdateApk(ctx, apk)
+                            updMsg = err ?: "открываю установщик…"
+                        }
+                        // новая версия есть — скачиваем APK и сразу ставим
+                        u != null && u.newer && !u.apkUrl.isNullOrBlank() -> {
+                            updBusy = true
+                            updMsg = "скачиваю обновление ${u.tag}…"
+                            chScope.launch {
+                                val r = model.downloadUpdateApk(ctx, u.apkUrl) { d, t ->
+                                    updMsg = if (t > 0) "скачиваю ${d * 100 / t}% (${d / 1048576} из ${t / 1048576} МБ)"
+                                             else "скачано ${d / 1048576} МБ"
+                                }
+                                updBusy = false
+                                r.fold(
+                                    onSuccess = { f ->
+                                        updApk = f
+                                        val err = installUpdateApk(ctx, f)
+                                        updMsg = err ?: "скачано — открываю установщик…"
+                                    },
+                                    onFailure = { updMsg = "не удалось скачать: ${it.message ?: "нет сети"}" }
+                                )
+                            }
+                        }
+                        else -> {
+                            updMsg = "проверяю…"
+                            chScope.launch {
+                                val r = model.checkUpdate()
+                                r.fold(
+                                    onSuccess = { info ->
+                                        updInfo = info
+                                        updMsg = when {
+                                            info.tag.isBlank() -> "нет релизов на GitHub"
+                                            info.newer && info.apkUrl.isNullOrBlank() -> "доступна версия ${info.tag} — ${info.url}"
+                                            info.newer -> "доступна версия ${info.tag} — OK — скачать и установить"
+                                            else -> "установлена последняя версия (${BuildConfig.VERSION_NAME})"
+                                        }
+                                    },
+                                    onFailure = { updMsg = "не удалось проверить (${it.message ?: "нет сети"})" }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -895,7 +933,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                 SettingCard(
                                     modifier = Modifier.weight(1f).height(84.dp).bringIntoViewRequester(vis[0]),
                                     title = "Версия ${BuildConfig.VERSION_NAME} · сборка ${BuildConfig.BUILD_DATE} · ${BuildConfig.GIT_HASH}",
-                                    hint = updMsg.ifBlank { "OK — проверить обновления на GitHub (drts-sv/drtsTV)" },
+                                    hint = updMsg.ifBlank { "OK — проверить обновления на GitHub; если есть новая — OK ещё раз: скачает и поставит" },
                                     focused = !inRail && row == 0,
                                     trailing = "OK",
                                 )

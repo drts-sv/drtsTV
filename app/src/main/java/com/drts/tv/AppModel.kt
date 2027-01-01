@@ -1335,6 +1335,83 @@ private fun cmpVer(a: String, b: String): Int {
     return 0
 }
 
+/** Скачивает APK обновления с GitHub в files/update/drtsTV-update.apk; onProgress(скачано, всего). */
+suspend fun AppModel.downloadUpdateApk(
+    ctx: android.content.Context, url: String, onProgress: (Long, Long) -> Unit = { _, _ -> },
+): Result<java.io.File> = withContext(Dispatchers.IO) {
+    runCatching {
+        var current = url
+        var redirects = 0
+        var conn: java.net.HttpURLConnection
+        while (true) {
+            conn = (java.net.URL(current).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 20000
+                readTimeout = 60000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", com.drts.tv.data.Net.UA)
+                setRequestProperty("Accept", "*/*")
+            }
+            val code = conn.responseCode
+            if (code in 301..308) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank() || ++redirects > 5) error("редирект без адреса")
+                current = if (loc.startsWith("http")) loc else java.net.URL(java.net.URL(current), loc).toString()
+                continue
+            }
+            if (code !in 200..299) { conn.disconnect(); error("HTTP $code") }
+            break
+        }
+        val total = conn.contentLength.toLong()
+        val dir = java.io.File(ctx.getExternalFilesDir(null), "update").apply { mkdirs() }
+        val out = java.io.File(dir, "drtsTV-update.apk")
+        conn.inputStream.use { ins ->
+            java.io.FileOutputStream(out).use { fos ->
+                val buf = ByteArray(64 * 1024)
+                var done = 0L
+                var last = 0L
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n < 0) break
+                    fos.write(buf, 0, n)
+                    done += n
+                    if (done - last >= 256 * 1024 || (total > 0 && done >= total)) {
+                        last = done
+                        onProgress(done, total)
+                    }
+                }
+            }
+        }
+        conn.disconnect()
+        if (out.length() < 1_000_000L) error("файл пустой или обрезан (${out.length()} Б)")
+        if (total > 0 && out.length() != total) error("скачано ${out.length()} из $total Б")
+        android.util.Log.i("drtsTV", "update apk downloaded: ${out.length()} bytes -> ${out.absolutePath}")
+        out
+    }
+}
+
+/** Открывает системный установщик для скачанного APK. null — установщик запущен, иначе текст ошибки/подсказка. */
+fun installUpdateApk(ctx: android.content.Context, apk: java.io.File): String? {
+    if (android.os.Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
+        runCatching {
+            ctx.startActivity(
+                android.content.Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:${ctx.packageName}")
+                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+        return "разреши «Установка из неизвестных источников» и нажми OK ещё раз"
+    }
+    val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", apk)
+    val i = android.content.Intent(android.content.Intent.ACTION_VIEW)
+        .setDataAndType(uri, "application/vnd.android.package-archive")
+        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { ctx.startActivity(i) }.onFailure { return "не удалось открыть установщик: ${it.message}" }
+    return null
+}
+
 /** Запрос последнего релиза drts-sv/drtsTV на GitHub и сравнение с установленной версией. */
 suspend fun AppModel.checkUpdate(): Result<UpdateInfo> = withContext(Dispatchers.IO) {
     runCatching {
