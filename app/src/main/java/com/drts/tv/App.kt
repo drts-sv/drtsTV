@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +51,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.delay
 
 @Composable
@@ -80,10 +87,25 @@ fun TvApp() {
     var statsOpen by remember { mutableStateOf(false) }
     var play by remember { mutableStateOf<PlayTarget?>(null) }
 
-    // Нет плейлистов — сразу экран добавления
-    LaunchedEffect(model.booted, model.playlists.size, model.syncStage) {
-        if (model.booted && model.playlists.isEmpty()) adding = true
-        else if (model.booted && model.playlists.isNotEmpty() && model.syncStage == null) adding = false
+    // сколько плейлистов было, когда открыли форму: закрываем её только при появлении нового
+    var addBase by remember { mutableStateOf(0) }
+
+    // Нет плейлистов — сразу экран добавления.
+    // Раньше форма закрывалась по syncStage == null и пропадала при любом обновлении/ошибке.
+    LaunchedEffect(model.booted, model.playlists.size) {
+        if (!model.booted) return@LaunchedEffect
+        if (model.playlists.isEmpty()) {
+            addBase = 0
+            adding = true
+        } else if (adding && model.playlists.size > addBase) {
+            adding = false
+        }
+    }
+
+    // Плейлист удалили (или сменили) — канал из него больше не существует
+    LaunchedEffect(model.playlists.size, model.active?.id, play?.channel?.id) {
+        val p = play ?: return@LaunchedEffect
+        if (model.playlists.none { it.id == p.channel.playlistId }) play = null
     }
 
     // Приложение открывается на экране воспроизведения (последний канал, если включён автозапуск, иначе первый).
@@ -135,7 +157,8 @@ fun TvApp() {
                 )
             } else if (settingsOpen) {
                 SettingsScreen(
-                    model, onBack = { settingsOpen = false }, onAdd = { adding = true },
+                    model, onBack = { settingsOpen = false },
+                    onAdd = { addBase = model.playlists.size; adding = true },
                     onStats = { statsOpen = true },
                 )
             } else if (guideOpen) {
@@ -147,6 +170,15 @@ fun TvApp() {
                     },
                     onClose = { guideOpen = false },
                 )
+            } else if (play == null && model.syncStage == null) {
+                // нет каналов (пустой плейлист / не загрузился): без этой ветки экран был пустым
+                // и попасть в настройки или добавить плейлист было нельзя
+                NoChannelsScreen(
+                    model,
+                    onSettings = { settingsOpen = true },
+                    onAdd = { addBase = model.playlists.size; adding = true },
+                    onRefresh = { model.active?.let { pl -> model.sync(pl) } },
+                )
             }
         }
 
@@ -157,7 +189,8 @@ fun TvApp() {
 
 
         // Индикатор обновления телепрограммы: «Обновление телепрограммы…» → сворачивается в иконку с кольцом
-        EpgUpdateBadge(active = model.epgStage != null, percent = model.epgPercent, archiveActive = model.archiveActive, hidden = model.epgBadgeHidden)
+        // проценты и скрытие значок читает сам — иначе обновление epgPercent перекомпоновывает весь экран
+        EpgUpdateBadge(model)
 
         // круглый прогресс долгого нажатия (BACK — выход, прочие кнопки — их действие)
         LongPressRingOverlay()
@@ -179,6 +212,134 @@ fun TvApp() {
 
         model.syncError?.let { err ->
             ErrorBanner(err) { model.syncError = null }
+        }
+
+        // Настройки пришли с телефона: применяем только после подтверждения пультом
+        if (model.pendingSync != null) SyncConfirmDialog(model)
+    }
+}
+
+/** Подтверждение приёма настроек с телефона: по умолчанию выбрано «Отмена». */
+@Composable
+fun SyncConfirmDialog(model: AppModel) {
+    var sel by remember { mutableIntStateOf(1) }   // 0 — принять, 1 — отмена
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    Box(
+        Modifier.fillMaxSize().background(C.Scrim).focusRequester(focus).focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val rc = ev.nativeKeyEvent.repeatCount
+                when (ev.nativeKeyEvent.keyCode) {
+                    android.view.KeyEvent.KEYCODE_DPAD_LEFT,
+                    android.view.KeyEvent.KEYCODE_DPAD_RIGHT,
+                    android.view.KeyEvent.KEYCODE_DPAD_UP,
+                    android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (rc == 0) sel = 1 - sel
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                    android.view.KeyEvent.KEYCODE_ENTER,
+                    android.view.KeyEvent.KEYCODE_BUTTON_A -> {
+                        if (rc > 0) return@onPreviewKeyEvent true
+                        model.answerSync(sel == 0); true
+                    }
+                    android.view.KeyEvent.KEYCODE_BACK -> {
+                        if (rc == 0) model.answerSync(false)
+                        true
+                    }
+                    else -> false
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            Modifier.clip(Ui.shape(14.dp)).background(C.Panel)
+                .border(1.dp, C.Border, Ui.shape(14.dp))
+                .padding(horizontal = 30.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("Принять настройки с телефона?", color = C.Text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Придут плейлисты, EPG, кнопки пульта и статистика. Текущие настройки будут заменены, приложение перезапустится.",
+                color = C.Text2, fontSize = 14.sp
+            )
+            Spacer(Modifier.height(18.dp))
+            Row {
+                listOf("Принять", "Отмена").forEachIndexed { i, label ->
+                    val on = i == sel
+                    Box(
+                        Modifier.padding(horizontal = 8.dp).width(170.dp)
+                            .clip(Ui.shape(12.dp))
+                            .background(if (on) C.PanelHi else C.Panel)
+                            .then(if (on) Modifier.border(2.dp, C.Accent, Ui.shape(12.dp)) else Modifier)
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(label, color = if (on) C.Text else C.Text2, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Запасной экран: плейлист есть, а каналов нет. Кнопки — пультом (▲▼, OK). */
+@Composable
+fun NoChannelsScreen(
+    model: AppModel,
+    onSettings: () -> Unit,
+    onAdd: () -> Unit,
+    onRefresh: () -> Unit,
+) {
+    var sel by remember { mutableIntStateOf(0) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { delay(200); runCatching { focus.requestFocus() } }
+    val items = listOf("Обновить плейлист" to onRefresh, "Настройки" to onSettings, "Добавить плейлист" to onAdd)
+    Box(
+        Modifier.fillMaxSize().background(C.Bg).focusRequester(focus).focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (ev.nativeKeyEvent.keyCode) {
+                    android.view.KeyEvent.KEYCODE_DPAD_UP -> {
+                        sel = (sel - 1 + items.size) % items.size; true
+                    }
+                    android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        sel = (sel + 1) % items.size; true
+                    }
+                    android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                    android.view.KeyEvent.KEYCODE_ENTER,
+                    android.view.KeyEvent.KEYCODE_BUTTON_A -> {
+                        if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                        items.getOrNull(sel)?.second?.invoke(); true
+                    }
+                    else -> false
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Нет каналов", color = C.Text, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                (model.active?.name ?: "") + " · пустой плейлист или он не загрузился",
+                color = C.Text2, fontSize = 15.sp
+            )
+            Spacer(Modifier.height(22.dp))
+            items.forEachIndexed { i, (label, _) ->
+                val on = i == sel
+                Box(
+                    Modifier.padding(vertical = 5.dp).width(340.dp)
+                        .clip(Ui.shape(12.dp))
+                        .background(if (on) C.PanelHi else C.Panel)
+                        .then(if (on) Modifier.border(2.dp, C.Accent, Ui.shape(12.dp)) else Modifier)
+                        .padding(horizontal = 18.dp, vertical = 13.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(label, color = if (on) C.Text else C.Text2, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
     }
 }
@@ -264,7 +425,10 @@ fun SyncOverlay(stage: String) {
 }
 
 @Composable
-fun EpgUpdateBadge(active: Boolean, percent: Int, archiveActive: Boolean, hidden: Boolean = false) {
+fun EpgUpdateBadge(model: AppModel) {
+    val active = model.epgStage != null
+    val archiveActive by remember { derivedStateOf { model.archiveActive } }
+    val hidden by remember { derivedStateOf { model.epgBadgeHidden } }
     // 0 — скрыт, 1 — сообщение с иконкой, 2 — только кольцо в круглой маске, 3 — готово (галка)
     var phase by remember { mutableStateOf(0) }
     var wasActive by remember { mutableStateOf(false) }
@@ -312,12 +476,13 @@ fun EpgUpdateBadge(active: Boolean, percent: Int, archiveActive: Boolean, hidden
                 Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF15181C).copy(alpha = 0.50f)),
                 contentAlignment = Alignment.Center
             ) {
+                val pct = model.epgPercent   // чтение внутри листового слоя: перерисовывается только кольцо
                 EpgRing(
-                    progress = if (phase == 3) 1f else (percent / 100f),
-                    pulsing = phase == 2 && percent == 0,
+                    progress = if (phase == 3) 1f else (pct / 100f),
+                    pulsing = phase == 2 && pct == 0,
                     done = phase == 3,
                 )
-                EpgIcon(done = phase == 3, breathing = phase == 2 && percent == 0)
+                EpgIcon(done = phase == 3, breathing = phase == 2 && pct == 0)
             }
         }
     }

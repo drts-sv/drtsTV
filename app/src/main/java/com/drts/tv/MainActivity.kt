@@ -13,8 +13,8 @@ class MainActivity : ComponentActivity() {
     private var backDownAt = 0L
     private var backLongFired = false
     private val backLong = Runnable {
-        backLongFired = true
-        finish()
+        // долгий BACK уважает canExit: при открытом плеере/окне приложение не закрывается
+        if (BackHub.canExit) { backLongFired = true; finish() } else backLongFired = false
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -22,6 +22,15 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         BackHub.host = this
         setContent { TvApp() }
+    }
+
+    override fun onStop() {
+        // уход в фон: отменяем и долгий BACK, и ожидание пары DOWN/UP
+        h.removeCallbacks(backLong)
+        backLongFired = false
+        BackHub.holdAt = 0L
+        backDownAt = 0L
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -43,16 +52,21 @@ class MainActivity : ComponentActivity() {
                 return true
             }
             if (event.action == KeyEvent.ACTION_UP) {
+                val downAt = backDownAt
                 BackHub.holdAt = 0L
                 h.removeCallbacks(backLong)
-                val held = android.os.SystemClock.uptimeMillis() - backDownAt
                 backDownAt = 0L
-                if (backLongFired || held >= BackHub.HOLD_MS) {
-                    if (!backLongFired) finish()
+                val fired = backLongFired
+                backLongFired = false
+                // UP без парного DOWN (был в другом окне) или отменённый (потеря фокуса) —
+                // это не нажатие BACK, выходить нельзя
+                if (downAt == 0L || event.isCanceled) return true
+                val held = android.os.SystemClock.uptimeMillis() - downAt
+                if (fired || held >= BackHub.HOLD_MS) {
+                    if (!fired && BackHub.canExit) finish()
                 } else if (!BackHub.shortBack()) {
                     if (BackHub.requestExit()) finish()
                 }
-                backLongFired = false
                 return true
             }
             return true

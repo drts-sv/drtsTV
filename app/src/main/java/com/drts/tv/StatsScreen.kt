@@ -78,11 +78,16 @@ fun StatsScreen(model: AppModel, onBack: () -> Unit) {
     val listState = rememberLazyListState()
     val glassA = 0.88f - model.glassBlur * 0.012f
 
+    val failText = remember { mutableStateOf("") }
+    val sdf = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
     LaunchedEffect(Unit) {
-        val d = withContext(Dispatchers.IO) {
-            Triple(model.db.statsRows(), model.db.daysMs(STAT_DAYS), model.db.failDays(STAT_DAYS))
-        }
-        rows = d.first; days = d.second; fdays = d.third
+        val d = runCatching {
+            withContext(Dispatchers.IO) {
+                Triple(model.db.statsRows(), model.db.daysMs(STAT_DAYS), model.db.failDays(STAT_DAYS))
+            }
+        }.getOrNull()
+        if (d != null) { rows = d.first; days = d.second; fdays = d.third }
+        else failText.value = "Не удалось прочитать статистику"
         loaded = true
     }
     DisposableEffect(Unit) {
@@ -151,7 +156,7 @@ fun StatsScreen(model: AppModel, onBack: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             if (loaded && rows.isEmpty()) {
                 Text(
-                    "Статистики пока нет — она появится после просмотра каналов",
+                    failText.value.ifEmpty { "Статистики пока нет — она появится после просмотра каналов" },
                     color = C.Text2, fontSize = 16.sp
                 )
             } else {
@@ -162,7 +167,7 @@ fun StatsScreen(model: AppModel, onBack: () -> Unit) {
                     Text("Буфер", color = C.Text2, fontSize = 12.sp, modifier = Modifier.width(96.dp))
                 }
                 LazyColumn(Modifier.weight(1f), state = listState) {
-                    itemsIndexed(rows, key = { _, r -> r.name }) { i, r ->
+                    itemsIndexed(rows, key = { i, r -> "${r.name}#$i" }) { i, r ->
                         val on = i == sel
                         Row(
                             Modifier
@@ -186,7 +191,7 @@ fun StatsScreen(model: AppModel, onBack: () -> Unit) {
                                 )
                                 Text(
                                     "${fmtDur(r.ms)} · сеансов ${r.cnt} · " +
-                                        (if (r.lastAt > 0) "последний " + SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(r.lastAt)) else "не смотрели"),
+                                        (if (r.lastAt > 0) "последний " + sdf.format(Date(r.lastAt)) else "не смотрели"),
                                     color = C.Text2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                                 )
                             }

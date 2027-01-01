@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.drts.tv.data.Net
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -111,12 +112,20 @@ object C {
 }
 
 // SimpleDateFormat дорогой в создании, а вызывается на каждый элемент списков/OSD — держим по экземпляру на поток.
-private val timeFmt = object : ThreadLocal<SimpleDateFormat>() {
-    override fun initialValue() = SimpleDateFormat("HH:mm", Locale.getDefault())
+// Если в системе сменили часовой пояс, форматтер подхватывает новый (иначе время так и остаётся в старом).
+private class TzFmt(private val pattern: String, private val loc: Locale) : ThreadLocal<SimpleDateFormat>() {
+    private var tz: java.util.TimeZone? = null
+    override fun get(): SimpleDateFormat {
+        val f = super.get()!!
+        val cur = java.util.TimeZone.getDefault()
+        if (tz != cur) { f.timeZone = cur; tz = cur }
+        return f
+    }
+    override fun initialValue() = SimpleDateFormat(pattern, loc)
 }
-private val dateFmt = object : ThreadLocal<SimpleDateFormat>() {
-    override fun initialValue() = SimpleDateFormat("d MMM, EEEE", Locale("ru"))
-}
+
+private val timeFmt = TzFmt("HH:mm", Locale.getDefault())
+private val dateFmt = TzFmt("d MMM, EEEE", Locale("ru"))
 
 fun fmtTime(ms: Long): String = timeFmt.get()!!.format(Date(ms))
 
@@ -124,9 +133,7 @@ fun fmtDate(ms: Long): String = dateFmt.get()!!.format(Date(ms))
 
 fun fmtTimeRange(start: Long, end: Long): String = "${fmtTime(start)} – ${fmtTime(end)}"
 
-private val dayFmt = object : ThreadLocal<SimpleDateFormat>() {
-    override fun initialValue() = SimpleDateFormat("d MMM", Locale("ru"))
-}
+private val dayFmt = TzFmt("d MMM", Locale("ru"))
 fun fmtDay(ms: Long): String = dayFmt.get()!!.format(Date(ms))
 
 fun dayStart(ms: Long): Long {
@@ -150,37 +157,86 @@ fun hourFloor(ms: Long): Long {
 
 /** Кэш логотипов каналов: грузим в фоне, режем до нужного размера. */
 object Logos {
+    /** Лимит скачиваемой картинки логотипа. */
+    private const val MAX_BYTES = 3 * 1024 * 1024
+    /** Сколько картинок декодируем одновременно (прокрутка списка не должна ронять процесс). */
+    private val sem = java.util.concurrent.Semaphore(4)
+
+    /** Неудачные ссылки помним 5 минут: мёртвый хост не тянем на каждой прокрутке. */
+    private const val FAIL_TTL_MS = 5 * 60_000L
+    private val failed = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     // Лимит в байтах (ARGB_8888), а не в записях: 96×96×4 ≈ 36 КБ → до ~340 логотипов.
     // get() идёт с Main, put() — с IO, поэтому доступ строго под synchronized(cache).
     private val cache = object : LruCache<String, ImageBitmap>(12 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
     }
 
+    private fun readLimited(ins: java.io.InputStream, max: Int): ByteArray? {
+        val bos = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(32 * 1024)
+        var total = 0
+        while (true) {
+            val n = ins.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > max) return null
+            bos.write(buf, 0, n)
+        }
+        return bos.toByteArray()
+    }
+
     suspend fun load(url: String): ImageBitmap? {
         if (url.isBlank()) return null
         synchronized(cache) { cache.get(url) }?.let { return it }
+        failed[url]?.let { if (System.currentTimeMillis() - it < FAIL_TTL_MS) return null }
         return withContext(Dispatchers.IO) {
+            ensureActive()
+            sem.acquire()
             try {
-                Net.open(url, 12000).use { ins ->
-                    // Без inSampleSize: он резал логотип вчетверо (маленький стало 96×96 из 24×24 — мыло).
-                    // Уменьшаем только крупные исходники, строго сохраняя пропорции.
-                    val bmp: Bitmap = BitmapFactory.decodeStream(ins) ?: return@withContext null
-                    val maxSide = maxOf(bmp.width, bmp.height)
-                    val out = if (maxSide > 160) {
-                        val k = 160f / maxSide
-                        Bitmap.createScaledBitmap(
-                            bmp,
-                            (bmp.width * k).toInt().coerceAtLeast(1),
-                            (bmp.height * k).toInt().coerceAtLeast(1),
-                            true
-                        )
-                    } else bmp
-                    val ib = out.asImageBitmap()
-                    synchronized(cache) { cache.put(url, ib) }
-                    ib
+                // пока ждали разрешения, картинку мог загрузить другой запрос
+                synchronized(cache) { cache.get(url) }?.let { return@withContext it }
+                failed.remove(url)?.let { if (System.currentTimeMillis() - it < FAIL_TTL_MS) return@withContext null }
+                ensureActive()
+                val bytes = Net.open(url, 5000).use { ins -> readLimited(ins, MAX_BYTES) }
+                    ?: run { failed[url] = System.currentTimeMillis(); return@withContext null }
+                // Два прохода: сначала только размеры, потом декодирование с inSampleSize —
+                // иначе 6000×6000 занимает ~144 МБ и роняет процесс.
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    failed[url] = System.currentTimeMillis()
+                    return@withContext null
                 }
-            } catch (e: Exception) {
+                val srcMax = maxOf(bounds.outWidth, bounds.outHeight)
+                var sample = 1
+                // Маленькие (< 320) не ужимаем: иначе логотип 24×24 превращался в мыло.
+                while (srcMax / (sample * 2) >= 160) sample *= 2
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val bmp: Bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    ?: run { failed[url] = System.currentTimeMillis(); return@withContext null }
+                val maxSide = maxOf(bmp.width, bmp.height)
+                val out = if (maxSide > 160) {
+                    val k = 160f / maxSide
+                    Bitmap.createScaledBitmap(
+                        bmp,
+                        (bmp.width * k).toInt().coerceAtLeast(1),
+                        (bmp.height * k).toInt().coerceAtLeast(1),
+                        true
+                    )
+                } else bmp
+                val ib = out.asImageBitmap()
+                synchronized(cache) { cache.put(url, ib) }
+                ib
+            } catch (e: OutOfMemoryError) {
                 null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed[url] = System.currentTimeMillis()
+                null
+            } finally {
+                sem.release()
             }
         }
     }
@@ -189,6 +245,7 @@ object Logos {
 @Composable
 fun Logo(url: String, size: Dp) {
     val bmp by produceState<ImageBitmap?>(initialValue = null, key1 = url) {
+        value = null          // логотип предыдущего канала не должен висеть до загрузки нового
         value = Logos.load(url)
     }
     val ib = bmp

@@ -55,8 +55,13 @@ private data class FsEntry(
     val size: Long = 0,
 )
 
-private fun fsRoots(): List<FsEntry> {
+private fun fsRoots(ctx: Context): List<FsEntry> {
     val out = mutableListOf<FsEntry>()
+    // Бэкапы приложения лежат в приватной папке (там логины/пароли) — сюда тоже заглядываем.
+    runCatching {
+        val b = File(ctx.filesDir, "backups")
+        if (b.isDirectory) out += FsEntry("Бэкапы drtsTV", b.absolutePath, true)
+    }
     runCatching {
         val ext = Environment.getExternalStorageDirectory()
         if (ext != null && ext.exists()) out += FsEntry("Внутренняя память", ext.absolutePath, true)
@@ -95,17 +100,20 @@ fun FilePickerScreen(onPick: (File) -> Unit, onCancel: () -> Unit, exts: List<St
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         granted = hasFilesAccess(ctx)
     }
-    // на Android 11+ доступ выдаётся на системном экране — ждём, пока вернётся разрешение
-    LaunchedEffect(Unit) {
-        while (!granted) {
-            delay(500)
-            granted = hasFilesAccess(ctx)
+    // на Android 11+ доступ выдаётся на системном экране: проверяем при возврате в приложение,
+    // а не бесконечным опросом каждые 500 мс
+    val act = ctx as? androidx.lifecycle.LifecycleOwner
+    DisposableEffect(act) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+            if (ev == androidx.lifecycle.Lifecycle.Event.ON_RESUME) granted = hasFilesAccess(ctx)
         }
+        act?.lifecycle?.addObserver(obs)
+        onDispose { act?.lifecycle?.removeObserver(obs) }
     }
     val entries: List<FsEntry> = remember(stack, granted) {
         when {
             !granted -> emptyList()
-            stack.isEmpty() -> fsRoots()
+            stack.isEmpty() -> fsRoots(ctx)
             else -> listDir(File(stack.last()), exts)
         }
     }
@@ -158,6 +166,8 @@ fun FilePickerScreen(onPick: (File) -> Unit, onCancel: () -> Unit, exts: List<St
                     KeyEvent.KEYCODE_DPAD_UP -> { sel = (sel - 1).coerceAtLeast(0); true }
                     KeyEvent.KEYCODE_DPAD_DOWN -> { sel = (sel + 1).coerceAtMost((entries.size - 1).coerceAtLeast(0)); true }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
+                        // автоповтор OK не должен множить действия (копирование, добавление, системные настройки)
+                        if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
                         if (!granted) askAccess()
                         else entries.getOrNull(sel)?.let { e ->
                             if (e.isDir) stack = stack + e.path else onPick(File(e.path))

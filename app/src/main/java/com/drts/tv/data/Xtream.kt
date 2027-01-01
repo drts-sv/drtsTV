@@ -26,6 +26,10 @@ object Xtream {
             error("Статус аккаунта: ${ui.optString("status")}")
         }
         val base = host.trimEnd('/').let { if (it.startsWith("http")) it else "http://$it" }
+        // пояс сервера — нужен для ссылок архива формата timeshift/yyyy-MM-dd:HH-mm
+        j.optJSONObject("server_info")?.let { si ->
+            Archive.rememberTz(base, user, if (si.isNull("timezone")) "" else si.optString("timezone"))
+        }
         return Playlist(
             kind = "XTREAM", name = "$user@${base.removePrefix("http://").removePrefix("https://")}",
             host = base, user = user, pass = pass, epgUrl = epgUrl(host, user, pass)
@@ -46,8 +50,9 @@ object Xtream {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val id = o.optString("stream_id")
-                val name = o.optString("name").ifBlank { "Канал $id" }
-                val group = cats[o.optString("category_id")].orEmpty().ifBlank { "Без группы" }
+                // JSON null даёт строку "null" — проверяем isNull
+                val name = str(o, "name").ifBlank { "Канал $id" }
+                val group = cats[str(o, "category_id")].orEmpty().ifBlank { "Без группы" }
                 val num = o.optString("num").toIntOrNull() ?: (i + 1)
                 val archive = o.optString("tv_archive").let { it == "1" || it == "true" }
                 val archDays = o.optString("tv_archive_duration").toIntOrNull() ?: 0
@@ -55,9 +60,9 @@ object Xtream {
                     group = group,
                     num = num,
                     name = name,
-                    logo = o.optString("stream_icon"),
+                    logo = str(o, "stream_icon"),
                     streamUrl = "$base/live/${enc(user)}/${enc(pass)}/$id.m3u8",
-                    tvgId = o.optString("epg_channel_id"),
+                    tvgId = str(o, "epg_channel_id"),
                     catchupMode = if (archive && archDays > 0) "xtream" else "",
                     catchupDays = if (archive) archDays else 0,
                     catchupSource = "",
@@ -71,6 +76,9 @@ object Xtream {
             header = mapOf("xtream_host" to base, "xtream_user" to user, "xtream_pass" to pass),
         )
     }
+
+    /** Строковое поле JSON: null → "" (optString вернул бы "null"). */
+    private fun str(o: org.json.JSONObject, k: String): String = if (o.isNull(k)) "" else o.optString(k)
 
     /** Ссылка на архивный слот: длительность в минутах от начала передачи, startUtc — секунды epoch. */
     fun timeshiftUrl(host: String, user: String, pass: String, streamId: String, startUtcSec: Long, minutes: Int, m3u8: Boolean = false): String {

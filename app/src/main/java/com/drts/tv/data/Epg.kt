@@ -44,6 +44,15 @@ object Epg {
     private val qualityRe = Regex("""(?i)\b(hd|fhd|uhd|4k|sd|orig|fullhd|hq|lq|1080|720|50|60|hevc|h265|h264)\b""")
     private val bracketRe = Regex("""\([^)]*\)|\[[^]]*]""")
 
+    /** Сдвиг канала в имени: «Первый (+4)», «ТНТ (-2)» → часы. */
+    private val shiftRe = Regex("""\(\s*([+-])\s*(\d{1,2})(?:\s*ч)?\s*\)""", RegexOption.IGNORE_CASE)
+
+    private fun shiftHours(name: String): Int {
+        val m = shiftRe.findAll(name).lastOrNull() ?: return 0
+        val h = m.groupValues[2].toIntOrNull() ?: return 0
+        return if (m.groupValues[1] == "+") h else -h
+    }
+
     /** Ключи сопоставления: полное нормализованное имя + имя без качества/пометок. */
     private fun strippedKey(s: String) = normName(qualityRe.replace(bracketRe.replace(s, " "), " "))
 
@@ -57,7 +66,7 @@ object Epg {
     private fun buildMapping(
         defs: List<Def>,
         channelKeys: List<Triple<Long, String, String>>,
-    ): Pair<HashMap<String, List<Long>>, HashMap<Long, String>> {
+    ): Triple<HashMap<String, List<Long>>, HashMap<Long, String>, HashMap<Long, Int>> {
         val byId = HashMap<String, Def>()
         val exact = HashMap<String, ArrayList<Def>>()
         val keyed = HashMap<String, ArrayList<Def>>()
@@ -78,6 +87,7 @@ object Epg {
         }
         val byEpg = HashMap<String, MutableList<Long>>()
         val icons = HashMap<Long, String>()
+        val shifts = HashMap<Long, Int>()   // сдвиг времени передачи для каналов «(+4)» / «(-2)»
         for ((pid, tvgId, name) in channelKeys) {
             val pn = normName(name)
             val pk = strippedKey(name)
@@ -94,9 +104,11 @@ object Epg {
             if (chosen != null) {
                 byEpg.getOrPut(chosen.id) { mutableListOf() } += pid
                 if (chosen.icon.isNotBlank()) icons[pid] = chosen.icon
+                val sh = shiftHours(name)
+                if (sh != 0) shifts[pid] = sh
             }
         }
-        return HashMap<String, List<Long>>(byEpg) to icons
+        return Triple(HashMap<String, List<Long>>(byEpg), icons, shifts)
     }
 
     /** Поток с подсчётом прочитанных байтов: отдаёт процент готовности (0..100). */
@@ -139,6 +151,7 @@ object Epg {
         totalBytes: Long = 0,
         onPercent: (Int) -> Unit = {},
         insert: (List<Program>) -> Unit = { db.insertPrograms(it) },
+        checkActive: () -> Unit = {},
     ): Result {
         val src: java.io.InputStream = if (totalBytes > 0) PercentStream(ins, totalBytes, onPercent) else ins
         val parser = Xml.newPullParser()
@@ -146,7 +159,9 @@ object Epg {
         parser.setInput(src, null)
 
         val now = System.currentTimeMillis()
-        val from = now - 1L * 24 * 3600 * 1000
+        // окно должно покрывать архив в гиде (трое суток назад от полуночи) — иначе после
+        // первой загрузки и чистки старых записей архив за 2–3 дня пуст
+        val from = now - 4L * 24 * 3600 * 1000
         val to = now + 3L * 24 * 3600 * 1000
         val batch = ArrayList<Program>(2000)
         var total = 0
@@ -160,6 +175,7 @@ object Epg {
         var inChannel = false
         var mapping: HashMap<String, List<Long>>? = null
         var icons: HashMap<Long, String> = HashMap()
+        var shifts: HashMap<Long, Int> = HashMap()
         var progStart = 0L
         var progEnd = 0L
         val progTitles = ArrayList<String>()
@@ -184,12 +200,18 @@ object Epg {
             val ids = mapping?.get(key) ?: return
             if (ids.isEmpty()) return
             ids.forEach { cid ->
-                batch += Program(cid, p.start, p.end, p.title, p.desc)
+                // у канала-дубля со сдвигом («Первый (+4)») программа смещается по времени
+                val sh = (shifts[cid] ?: 0).toLong() * 3_600_000L
+                batch += Program(cid, p.start + sh, p.end + sh, p.title, p.desc)
                 matched += cid
             }
             flush()
         }
 
+        // битый XML (неэкранированный &, обрезанный файл) не должен терять уже разобранное:
+        // ловим ошибку разбора, доливаем накопленное и возвращаем частичный результат
+        var evCount = 0
+        try {
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
                 XmlPullParser.START_TAG -> when (parser.name) {
@@ -208,8 +230,8 @@ object Epg {
                     }
                     "programme" -> {
                         if (mapping == null) {
-                            val (m, ic) = buildMapping(defs, channelKeys)
-                            mapping = m; icons = ic
+                            val (m, ic, shf) = buildMapping(defs, channelKeys)
+                            mapping = m; icons = ic; shifts = shf
                             defs.clear()
                         }
                         progStart = parseTime(parser.getAttributeValue(null, "start"))
@@ -234,16 +256,25 @@ object Epg {
                     "title" -> inTitle = false
                     "desc" -> inDesc = false
                     "programme" -> {
-                        if (progStart > 0 && progEnd > progStart && progChannel.isNotBlank() &&
+                        if (progStart > 0 && progChannel.isNotBlank() &&
                             mapping?.containsKey(progChannel) == true) {
-                            val title = progTitles.joinToString(" ").trim()
-                            val desc = progDescs.joinToString(" ").trim()
-                            val key = normName(title)
+                            // переводы названия/описания не склеиваем в одну строку
+                            val title = progTitles.distinct().joinToString(" / ").trim()
+                            val desc = progDescs.distinct().joinToString(" / ").trim()
+                            // пустой ключ склеивал разные передачи без названия
+                            val key = normName(title).ifEmpty { "t$progStart" }
                             val prev = pending[progChannel]
-                            val adjacent = prev != null && key == prev.key &&
+                            // у предыдущей передачи не было stop — её конец это начало следующей
+                            if (prev != null && prev.end <= prev.start) prev.end = progStart
+                            // нет атрибута stop: конец передачи узнаем по началу следующей
+                            val noEnd = progEnd <= progStart
+                            val adjacent = !noEnd && prev != null && key == prev.key &&
                                 progStart <= prev.end + 60_000L && progStart >= prev.end - 120_000L &&
                                 minOf(prev.end - prev.start, progEnd - progStart) <= 15 * 60_000L
-                            if (adjacent && prev != null) {
+                            if (noEnd) {
+                                if (prev != null) emit(progChannel, prev)
+                                pending[progChannel] = Pending(key, title, progStart, progStart, desc)
+                            } else if (adjacent && prev != null) {
                                 if (progStart < prev.start) prev.start = progStart
                                 if (progEnd > prev.end) prev.end = progEnd
                                 if (desc.length > prev.desc.length) prev.desc = desc
@@ -256,9 +287,19 @@ object Epg {
                     }
                 }
             }
+            evCount += 1
+            if (evCount % 400 == 0) checkActive()
             event = parser.next()
         }
-        pending.forEach { (k, p) -> emit(k, p) }
+        } catch (e: org.xmlpull.v1.XmlPullParserException) {
+            android.util.Log.w("drtsTV", "epg parse: ${e.message} (передач уже собрано: $total)")
+        } catch (e: java.io.IOException) {
+            android.util.Log.w("drtsTV", "epg parse io: ${e.message} (передач уже собрано: $total)")
+        }
+        pending.forEach { (k, p) ->
+            if (p.end <= p.start) p.end = p.start + 3_600_000L   // stop так и не пришёл — час по умолчанию
+            emit(k, p)
+        }
         pending.clear()
         if (batch.isNotEmpty()) { insert(batch); total += batch.size; onProgress(total) }
         if (icons.isNotEmpty()) {

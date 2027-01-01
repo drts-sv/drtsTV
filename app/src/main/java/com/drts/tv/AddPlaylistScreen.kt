@@ -32,7 +32,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Добавление плейлиста: файл, ссылка, Xtream Codes или ввод с телефона (QR → веб-форма). */
 @Composable
@@ -73,19 +76,37 @@ fun AddPlaylistScreen(model: AppModel, onBack: (() -> Unit)? = null) {
 
     // Файл: свой браузер (SAF на ТВ — заглушка) → копируем в приватную папку → загружаем как file://
     var picking by remember { mutableStateOf(false) }
+    val sc = rememberCoroutineScope()
     fun useFile(src: java.io.File) {
-        try {
-            val dst = java.io.File(ctx.filesDir, "playlists").apply { mkdirs() }
-                .resolve(src.name.ifBlank { "playlist.m3u8" })
-            src.inputStream().use { ins -> dst.outputStream().use { out -> ins.copyTo(out) } }
-            fileNote = src.name
-            localError = null
-            picking = false
-            focusManager.clearFocus()
-            model.addM3u("file://" + dst.absolutePath, epg.trim())
-        } catch (e: Exception) {
-            picking = false
-            localError = "Не удалось прочитать файл: ${e.message ?: e.javaClass.simpleName}"
+        picking = false
+        fileNote = "Копирую ${src.name}…"
+        localError = null
+        // копирование файла — на IO: плейлист на несколько мегабайт с флешки вешал интерфейс
+        sc.launch {
+            try {
+                val dst = withContext(Dispatchers.IO) {
+                    val size = src.length()
+                    if (size > 20L * 1024 * 1024) error("файл больше 20 МБ")
+                    val dir = java.io.File(ctx.filesDir, "playlists").apply { mkdirs() }
+                    val base = src.name.ifBlank { "playlist.m3u8" }
+                    // одно и то же имя не затирает ранее скопированный плейлист
+                    var f = dir.resolve(base)
+                    if (f.exists()) {
+                        val stem = base.substringBeforeLast('.', base)
+                        val ext = base.substringAfterLast('.', "")
+                        f = dir.resolve(stem + "-" + System.currentTimeMillis().toString().takeLast(6) + if (ext.isEmpty()) "" else ".$ext")
+                    }
+                    src.inputStream().use { ins -> f.outputStream().use { out -> ins.copyTo(out) } }
+                    if (f.length() <= 0L) error("скопировалось 0 байт")
+                    f
+                }
+                fileNote = dst.name
+                focusManager.clearFocus()
+                model.addM3u("file://" + dst.absolutePath, epg.trim())
+            } catch (e: Exception) {
+                fileNote = ""
+                localError = "Не удалось прочитать файл: ${e.message ?: e.javaClass.simpleName}"
+            }
         }
     }
     if (picking) {

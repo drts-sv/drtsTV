@@ -6,7 +6,12 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 /** Локальная база: плейлисты, группы, каналы, EPG. Без Room — один файл, ручной SQL. */
-class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_tv.db", null, 6) {
+class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_tv.db", null, 7) {
+
+    init {
+        // WAL: чтение гида и запись статистики/EPG не блокируют друг друга
+        setWriteAheadLoggingEnabled(true)
+    }
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -33,7 +38,9 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
                 playlist_id INTEGER NOT NULL,
                 name TEXT NOT NULL,
                 sort INTEGER NOT NULL DEFAULT 0,
-                hidden INTEGER NOT NULL DEFAULT 0
+                hidden INTEGER NOT NULL DEFAULT 0,
+                user_sort INTEGER NOT NULL DEFAULT 0,
+                src_name TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -54,11 +61,13 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
                 catchup_days INTEGER NOT NULL DEFAULT 0,
                 catchup_source TEXT NOT NULL DEFAULT '',
                 archive_minutes INTEGER NOT NULL DEFAULT 0,
-                hidden INTEGER NOT NULL DEFAULT 0
+                hidden INTEGER NOT NULL DEFAULT 0,
+                user_sort INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX idx_ch_pl ON channels(playlist_id)")
+        db.execSQL("CREATE INDEX idx_ch_stream ON channels(playlist_id, stream_url)")
         db.execSQL(
             """
             CREATE TABLE programs(
@@ -102,6 +111,15 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
             runCatching { db.execSQL("CREATE TABLE IF NOT EXISTS fails(name TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT '')") }
             runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_fails_name ON fails(name, at)") }
         }
+        if (oldVersion < 7) {
+            // порядок групп/каналов, заданный пользователем, и исходные имена групп:
+            // без них обновление плейлиста сбрасывало порядок и переименования
+            runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN user_sort INTEGER NOT NULL DEFAULT 0") }
+            runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN src_name TEXT NOT NULL DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE channels ADD COLUMN user_sort INTEGER NOT NULL DEFAULT 0") }
+            // updateCatchup ищет по stream_url — без индекса это перебор по всем каналам
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_ch_stream ON channels(playlist_id, stream_url)") }
+        }
     }
 
     // ---------- playlists ----------
@@ -118,7 +136,7 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         v.put("updated_at", p.updatedAt)
         v.put("tag", p.tag)
         v.put("epg_pl_url", p.epgPlaylistUrl)
-        return writableDatabase.insert("playlists", null, v)
+        return writableDatabase.insertOrThrow("playlists", null, v)
     }
 
     fun updatePlaylist(p: Playlist) {
@@ -306,25 +324,82 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
             db.rawQuery("SELECT name FROM groups WHERE playlist_id=? AND hidden=1", arrayOf(playlistId.toString()))
                 .use { c -> while (c.moveToNext()) hiddenGroups += c.getString(0) }
 
-            db.delete("programs", "channel_id IN (SELECT id FROM channels WHERE playlist_id=?)", arrayOf(playlistId.toString()))
-            db.delete("channels", "playlist_id=?", arrayOf(playlistId.toString()))
-            db.delete("groups", "playlist_id=?", arrayOf(playlistId.toString()))
+            // Порядок и переименования групп: пользователь мог переставить группы и переименовать
+            // их — обновление плейлиста не должно это сбрасывать. Ключ — исходное имя из плейлиста.
+            class OldG(val name: String, val sort: Int, val userSort: Int, val hidden: Boolean)
+            val oldByKey = HashMap<String, OldG>()
+            var maxSort = -1
+            db.rawQuery(
+                "SELECT name, src_name, sort, user_sort, hidden FROM groups WHERE playlist_id=?",
+                arrayOf(playlistId.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val name = c.getString(0)
+                    val src = c.getString(1).ifBlank { name }
+                    val sort = c.getInt(2)
+                    if (sort > maxSort) maxSort = sort
+                    oldByKey[src] = OldG(name, sort, c.getInt(3), c.getInt(4) == 1)
+                    oldByKey.putIfAbsent(name, oldByKey[src]!!)
+                }
+            }
+            val usersSorted = oldByKey.values.any { it.userSort == 1 }
 
+            // Пользовательский порядок каналов внутри групп: num, назначенный «Выше/Ниже».
+            val oldChByKey = HashMap<String, Pair<Int, Int>>()   // группа + имя → num, user_sort
+            db.rawQuery(
+                "SELECT c.name, c.num, c.user_sort, IFNULL(g.src_name,''), IFNULL(g.name,'') " +
+                    "FROM channels c LEFT JOIN groups g ON g.id=c.group_id WHERE c.playlist_id=?",
+                arrayOf(playlistId.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val src = c.getString(3).ifBlank { c.getString(4) }
+                    oldChByKey[src + "\u0001" + c.getString(0)] = c.getInt(1) to c.getInt(2)
+                }
+            }
+
+            // Старые каналы запоминаем вместе с программами: их не удаляем, а переносим на новые id
+            // (иначе при ошибке сети EPG-программа исчезает до следующей загрузки).
+            val oldChannels = ArrayList<Triple<Long, String, String>>()   // id, stream_url, tvg_id|name
+            var maxOldId = 0L
+            var maxOldGroup = 0L
+            db.rawQuery("SELECT id, stream_url, tvg_id, name FROM channels WHERE playlist_id=?", arrayOf(playlistId.toString()))
+                .use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getLong(0)
+                        if (id > maxOldId) maxOldId = id
+                        oldChannels += Triple(id, c.getString(1) ?: "", (c.getString(2) ?: "") + "|" + (c.getString(3) ?: ""))
+                    }
+                }
+            db.rawQuery("SELECT id FROM groups WHERE playlist_id=?", arrayOf(playlistId.toString()))
+                .use { c -> while (c.moveToNext()) { val id = c.getLong(0); if (id > maxOldGroup) maxOldGroup = id } }
+
+            // Новые строки вставляются до удаления старых — их id заведомо больше, перенос программ не путается.
             val groupIds = HashMap<String, Long>()
-            var sort = 0
+            val newByUrl = HashMap<String, Long>()
+            val newByKey = HashMap<String, Long>()
+            var sort = maxSort + 1
+            val usedSort = HashSet<Int>()
             parsed.forEachIndexed { idx, ch ->
                 val gid = groupIds.getOrPut(ch.group) {
+                    val old = oldByKey[ch.group]
                     val gv = ContentValues()
                     gv.put("playlist_id", playlistId)
-                    gv.put("name", ch.group)
-                    gv.put("sort", sort++)
-                    gv.put("hidden", if (ch.group in hiddenGroups) 1 else 0)
-                    db.insert("groups", null, gv)
+                    // переименованная пользователем группа сохраняет своё имя
+                    gv.put("name", old?.name?.takeIf { it.isNotBlank() } ?: ch.group)
+                    gv.put("src_name", ch.group)
+                    // если порядок задан пользователем — оставляем его, иначе порядок из плейлиста
+                    val srt = if (usersSorted && old != null && usedSort.add(old.sort)) old.sort else sort++
+                    gv.put("sort", srt)
+                    gv.put("hidden", if (old?.hidden == true || ch.group in hiddenGroups) 1 else 0)
+                    gv.put("user_sort", if (old?.userSort == 1) 1 else 0)
+                    db.insertOrThrow("groups", null, gv)
                 }
                 val v = ContentValues()
                 v.put("playlist_id", playlistId)
                 v.put("group_id", gid)
-                v.put("num", if (ch.num > 0) ch.num else idx + 1)
+                val oc = oldChByKey[ch.group + "\u0001" + ch.name]
+                v.put("num", oc?.first ?: if (ch.num > 0) ch.num else idx + 1)
+                v.put("user_sort", oc?.second ?: 0)
                 v.put("name", ch.name)
                 v.put("logo", ch.logo)
                 v.put("stream_url", ch.streamUrl)
@@ -335,8 +410,31 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
                 v.put("catchup_source", ch.catchupSource)
                 v.put("archive_minutes", ch.archiveMinutes)
                 v.put("hidden", if (ch.name in hiddenNames) 1 else 0)
-                db.insert("channels", null, v)
+                val newId = db.insertOrThrow("channels", null, v)
+                if (newId > 0) {
+                    if (ch.streamUrl.isNotBlank()) newByUrl.putIfAbsent(ch.streamUrl, newId)
+                    newByKey.putIfAbsent((ch.tvgId ?: "") + "|" + ch.name, newId)
+                }
             }
+
+            // Программы: тем же каналам (по stream_url, затем tvg_id+имя) — новый channel_id,
+            // исчезнувшим каналам — удаление.
+            val upd = db.compileStatement("UPDATE programs SET channel_id=? WHERE channel_id=?")
+            val del = db.compileStatement("DELETE FROM programs WHERE channel_id=?")
+            for ((oldId, url, key) in oldChannels) {
+                val nid = newByUrl[url] ?: newByKey[key]
+                if (nid != null) {
+                    if (nid != oldId) {
+                        upd.clearBindings(); upd.bindLong(1, nid); upd.bindLong(2, oldId); upd.executeUpdateDelete()
+                    }
+                } else {
+                    del.clearBindings(); del.bindLong(1, oldId); del.executeUpdateDelete()
+                }
+            }
+
+            // Старые каналы и группы (все с id <= maxOld…) удаляем после переноса.
+            if (maxOldId > 0) db.delete("channels", "playlist_id=? AND id<=?", arrayOf(playlistId.toString(), maxOldId.toString()))
+            if (maxOldGroup > 0) db.delete("groups", "playlist_id=? AND id<=?", arrayOf(playlistId.toString(), maxOldGroup.toString()))
             db.setTransactionSuccessful()
             return parsed.size
         } finally {
@@ -433,10 +531,9 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
                 if (c.moveToNext() && !c.isNull(0)) c.getLong(0) else Long.MIN_VALUE
             }
             if (cutoff == Long.MIN_VALUE) {
-                db.delete(
-                    "programs", "channel_id IN (SELECT id FROM channels WHERE playlist_id=?)",
-                    arrayOf(playlistId.toString())
-                )
+                // в черновике нет ни одной передачи: старую программу не трогаем
+                db.setTransactionSuccessful()
+                return
             } else {
                 // старые передачи до начала нового расписания не трогаем — иначе каждый
                 // рефреш EPG стирал бы историю и листать назад было бы некуда
@@ -485,7 +582,7 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
     fun currentProgram(channelId: Long, now: Long): Program? {
         readableDatabase.rawQuery(
             "SELECT channel_id, start_utc, end_utc, title, desc FROM programs " +
-                "WHERE channel_id=? AND start_utc<=? AND end_utc>? LIMIT 1",
+                "WHERE channel_id=? AND start_utc<=? AND end_utc>? ORDER BY start_utc LIMIT 1",
             arrayOf(channelId.toString(), now.toString(), now.toString())
         ).use { c ->
             if (!c.moveToNext()) return null
@@ -629,7 +726,7 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
             val ids = part.joinToString(",")
             readableDatabase.rawQuery(
                 "SELECT channel_id, start_utc, end_utc, title, desc FROM programs " +
-                    "WHERE channel_id IN ($ids) AND start_utc<=? AND end_utc>?",
+                    "WHERE channel_id IN ($ids) AND start_utc<=? AND end_utc>? ORDER BY channel_id, start_utc",
                 arrayOf(now.toString(), now.toString())
             ).use { c ->
                 while (c.moveToNext()) {
@@ -678,7 +775,7 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         db.beginTransaction()
         try {
             order.forEachIndexed { k, id ->
-                val v = ContentValues(); v.put("num", base + k)
+                val v = ContentValues(); v.put("num", base + k); v.put("user_sort", 1)
                 db.update("channels", v, "id=?", arrayOf(id.toString()))
             }
             db.setTransactionSuccessful()
@@ -704,7 +801,7 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         db.beginTransaction()
         try {
             order.forEachIndexed { k, id ->
-                val v = ContentValues(); v.put("sort", base + k)
+                val v = ContentValues(); v.put("sort", base + k); v.put("user_sort", 1)
                 db.update("groups", v, "id=?", arrayOf(id.toString()))
             }
             db.setTransactionSuccessful()
@@ -866,18 +963,36 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         val d = writableDatabase
         d.beginTransaction()
         try {
+            val cols = d.rawQuery("PRAGMA table_info(playlists)", null).use { c ->
+                val l = ArrayList<String>()
+                while (c.moveToNext()) l += c.getString(1)
+                l
+            }
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val v = ContentValues()
-                val cols = d.rawQuery("PRAGMA table_info(playlists)", null).use { c ->
-                    val l = ArrayList<String>()
-                    while (c.moveToNext()) l += c.getString(1)
-                    l
-                }
                 cols.forEach { col -> if (o.has(col)) v.put(col, o.optString(col, "")) }
-                val id = o.optString("id", "").toLongOrNull()
-                if (id != null && id > 0) v.put("id", id)
-                d.insertWithOnConflict("playlists", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+                // id из чужой базы ничего не значит: тем же плейлистом считаем совпадение по
+                // виду + адресу/хосту + логину, тогда обновляем его, а не подменяем чужой id
+                val kind = o.optString("kind", "")
+                val url = o.optString("url", "")
+                val host = o.optString("host", "")
+                val user = o.optString("user_name", "")
+                val same = if (kind == "XTREAM" || host.isNotBlank()) {
+                    d.rawQuery(
+                        "SELECT id FROM playlists WHERE kind = ? AND (host = ? OR url = ?) AND user_name = ? LIMIT 1",
+                        arrayOf(kind, host, url, user)
+                    )
+                } else {
+                    d.rawQuery("SELECT id FROM playlists WHERE kind = ? AND url = ? LIMIT 1", arrayOf(kind, url))
+                }.use { c -> if (c.moveToNext()) c.getLong(0) else null }
+                if (same != null) {
+                    v.remove("id")
+                    d.update("playlists", v, "id = ?", arrayOf(same.toString()))
+                } else {
+                    v.remove("id")
+                    d.insertOrThrow("playlists", null, v)
+                }
             }
             d.setTransactionSuccessful()
         } finally { d.endTransaction() }
@@ -895,8 +1010,9 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
                 val ms = o.optLong("ms", 0L)
                 val last = o.optLong("last_at", 0L)
                 d.execSQL("INSERT OR IGNORE INTO views(name, cnt, last_at, ms) VALUES(?, 0, 0, 0)", arrayOf(n))
+                // числа — числами: в SQLite MAX(100, '5') = '5' (TEXT всегда «больше»)
                 d.execSQL("UPDATE views SET cnt = MAX(cnt, ?), ms = MAX(ms, ?), last_at = MAX(last_at, ?) WHERE name = ?",
-                    arrayOf(cnt.toString(), ms.toString(), last.toString(), n))
+                    arrayOf<Any>(cnt, ms, last, n))
             }
             d.setTransactionSuccessful()
         } finally { d.endTransaction() }
@@ -951,7 +1067,16 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "drts_
         return arr
     }
 
-    companion object { const val FAV_MAX = 10 }
+    companion object {
+        const val FAV_MAX = 10
+
+        @Volatile private var inst: Db? = null
+
+        /** Один экземпляр на процесс: иначе два пула соединений и «database is locked». */
+        fun get(ctx: Context): Db = inst ?: synchronized(this) {
+            inst ?: Db(ctx.applicationContext).also { inst = it }
+        }
+    }
 
 }
 

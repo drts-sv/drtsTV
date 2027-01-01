@@ -55,6 +55,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancelAndJoin
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -82,10 +83,13 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
     var sub by remember { mutableIntStateOf(0) }
     var inRail by remember { mutableStateOf(SettingsMemo.inRail) }   // фокус в левой колонке категорий
     var param by remember { mutableStateOf(false) }   // параметр выбран (активен) — его меняют ◄►
+    var clockRow by remember { mutableStateOf(0) }
     var win by remember { mutableStateOf<String?>(null) }   // "playlists" | "epg" | "epg_custom" | "check" | "clock"
     var winSel by remember { mutableIntStateOf(0) }          // выбранный пункт в окне
     var confirmDel by remember { mutableStateOf<Long?>(null) }
     var plTarget by remember { mutableStateOf<Playlist?>(null) }        // плейлист, выбранный в меню действий
+    // после setTag/удаления объект plTarget устаревает — берём свежий из модели по id
+    val plCur = plTarget?.let { t -> model.playlists.firstOrNull { it.id == t.id } ?: t }
     var plCounts by remember { mutableStateOf<Map<Long, Pair<Int, Int>>>(emptyMap()) }
     var showHelp by remember { mutableStateOf(false) }
     var editorOpen by remember { mutableStateOf(false) }
@@ -93,7 +97,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
     var rootFocus by remember { mutableStateOf(false) }
     // до какого времени (uptimeMillis) глотать OK: KeyUp той же кнопки приходит уже внутрь нового окна
     var okLock by remember { mutableStateOf(0L) }
-    val vis = remember { List(10) { BringIntoViewRequester() } }
+    val vis = remember { List(24) { BringIntoViewRequester() } }
+    fun visAt(i: Int): BringIntoViewRequester = vis.getOrElse(i) { vis[0] }
 
     val sections = listOf(
         "Плейлист и EPG" to "источники, обновление",
@@ -134,17 +139,32 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
     var restoring by remember { mutableStateOf(false) }
     var updMsg by remember { mutableStateOf("") }
 
+    // номер прогона проверки: отменённый прогон в своём finally не должен гасить флаг нового
+    var chRun by remember { mutableIntStateOf(0) }
+
+    fun stopCheck() {
+        chRun += 1
+        chJob?.cancel(); chJob = null
+        chRunning = false
+    }
+
     fun checkToggle() {
-        if (chRunning) { chJob?.cancel(); chJob = null; chRunning = false; return }
+        if (chRunning) { stopCheck(); return }
         val list = model.channels
         if (list.isEmpty()) return
+        val myRun = ++chRun
         chStarted = true; chRunning = true; chDone = 0; chOk = 0; chBad = emptyList(); chTotal = list.size
         val ua = model.streamUa()
+        val prev = chJob
         chJob = chScope.launch {
+            // дожидаемся, пока старый прогон реально закроет соединения
+            prev?.cancelAndJoin()
             try {
-                ChannelCheck.run(list, ua) { d, t, o, b -> chDone = d; chTotal = t; chOk = o; chBad = b }
+                ChannelCheck.run(list, ua) { d, t, o, b ->
+                    if (chRun == myRun) { chDone = d; chTotal = t; chOk = o; chBad = b }
+                }
             } finally {
-                chRunning = false
+                if (chRun == myRun) { chRunning = false; chJob = null }
             }
         }
     }
@@ -171,11 +191,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
             onPick = { f ->
                 restoring = false
                 restoreMsg = "восстанавливаю…"
-                chScope.launch {
-                    val r = model.importBackup(f.absolutePath)
-                    restoreMsg = r.getOrElse { "ошибка: ${it.message ?: "не удалось прочитать файл"}" }
-                    if (r.isSuccess) { delay(1500); model.restartApp() }
-                }
+                // в scope модели: уход с экрана (BACK) не отменит импорт и перезапуск
+                model.importBackupAndRestart(f.absolutePath) { restoreMsg = it }
             },
             onCancel = { restoring = false },
             exts = listOf(".json"),
@@ -212,7 +229,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
             "playlists" -> model.playlists.indexOfFirst { it.id == model.active?.id }.let { if (it < 0) 0 else it }
             "epg" -> EPG_SOURCES.indexOfFirst { it.key == model.epgSource }.coerceAtLeast(0)
             "clock" -> model.clockMode
-            "pl_menu", "pl_del" -> 0
+            "pl_menu" -> 0
+            "pl_del" -> 1   // по умолчанию выбрано «Отмена»: повтор OK не должен удалять плейлист
             else -> 0
         }
         okLock = SystemClock.uptimeMillis() + 350
@@ -236,21 +254,21 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
         when (win) {
             "playlists" -> {
                 val pls = model.playlists
-                if (sel < pls.size) { plTarget = pls[sel]; winSel = 0; win = "pl_menu" }
+                if (sel < pls.size) { plTarget = pls.getOrNull(sel) ?: return; winSel = 0; win = "pl_menu" }
                 else { confirmDel = null; win = null; onAdd() }
             }
             "pl_menu" -> {
-                val pl = plTarget
+                val pl = plCur
                 when (sel) {
                     0 -> if (pl != null) { model.loadPlaylist(pl); win = null }
                     1 -> if (pl != null) { model.sync(pl); win = null }
                     2 -> { win = "pl_tag" }
-                    3 -> { winSel = 0; win = "pl_del" }
+                    3 -> { winSel = 1; win = "pl_del" }
                     else -> win = "playlists"
                 }
             }
             "pl_del" -> {
-                val pl = plTarget
+                val pl = plCur
                 if (sel == 0 && pl != null) {
                     model.deletePlaylist(pl)
                     plTarget = null
@@ -268,7 +286,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                 model.applyClockMode(sel)
                 win = null
                 inRail = false
-                row = 0
+                // возвращаемся на строку «Часы», а не на «Тему оформления»
+                row = clockRow.coerceIn(0, (rows.size - 1).coerceAtLeast(0))
             }
             "check" -> if (sel == 0) checkToggle() else win = null
             "lic" -> win = null
@@ -316,13 +335,17 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                     }
                 }
             }
-            "clock" -> openWin("clock")
+            "clock" -> { clockRow = row; openWin("clock") }
             "osd", "frame", "accent", "panels" -> {}
             "ab_lic" -> openWin("lic")
             "help" -> showHelp = true
             else -> {
                 val k = rows.getOrNull(row) ?: ""
-                if (k.startsWith("wl:")) model.removeWatchLater(k.removePrefix("wl:"))
+                if (k.startsWith("wl:")) {
+                    model.removeWatchLater(k.removePrefix("wl:"))
+                    // список стал короче — курсор не должен остаться за его границей
+                    row = row.coerceAtMost((model.watchLater.size - 1).coerceAtLeast(0))
+                }
             }
         }
     }
@@ -330,8 +353,11 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
     LaunchedEffect(Unit) { focus.requestFocus() }
     // Страховка от потери фокуса: при входе поверх плеера и после закрытия окон D-pad может
     // остаться у PlayerView под настройками — тогда стрелки «не работают». Добиваемся фокуса, пока его нет.
-    LaunchedEffect(win, showHelp) {
-        if (win != null || showHelp) return@LaunchedEffect
+    LaunchedEffect(win, showHelp, editorOpen) {
+        // редактор и окна с полем ввода сами управляют фокусом; когда редактор открыт,
+        // корневой Box удалён и прежний rootFocus уже не соответствует действительности
+        if (editorOpen) rootFocus = false
+        if (win != null || showHelp || editorOpen) return@LaunchedEffect
         repeat(40) {
             if (rootFocus) return@LaunchedEffect
             try { focus.requestFocus() } catch (_: Exception) {}
@@ -348,7 +374,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                 win == "pl_tag" -> { win = "pl_menu"; winSel = 2 }
                 win == "pl_del" -> { win = "pl_menu"; winSel = 3 }
                 win == "pl_menu" -> { win = "playlists"; winSel = model.playlists.indexOfFirst { it.id == plTarget?.id }.coerceAtLeast(0) }
-                win == "check" && chRunning -> { chJob?.cancel(); chJob = null; chRunning = false; win = null }
+                win == "check" && chRunning -> { stopCheck(); win = null }
                 win != null -> win = null
                 else -> onBack()
             }
@@ -364,7 +390,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
     LaunchedEffect(win) { if (win == null) { param = false; try { focus.requestFocus() } catch (_: Exception) {} } }
     // окно проверки закрыли — прогон останавливаем
     LaunchedEffect(win) {
-        if (win != "check" && chJob != null) { chJob?.cancel(); chJob = null; chRunning = false }
+        if (win != "check" && chJob != null) stopCheck()
     }
     // счётчики каналов/групп для окна «Плейлисты»
     LaunchedEffect(win, model.playlists) {
@@ -400,6 +426,10 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                 val code = ev.nativeKeyEvent.keyCode
                 val okKey = code == KeyEvent.KEYCODE_DPAD_CENTER ||
                     code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_BUTTON_A
+                // Автоповтор удержанного OK — всегда «случайное да» (подтверждение удаления,
+                // удаление из «Посмотреть»). Гасим повторы везде, кроме полей ввода.
+                val typing = win == "pl_tag" || win == "epg_custom"
+                if (okKey && ev.nativeKeyEvent.repeatCount > 0 && !typing) return@onPreviewKeyEvent true
                 // OK, которым только что открыли окно: его KeyUp приходит уже внутрь окна и
                 // clickable срабатывает без нажатия (окно тут же закрывается) — глотаем «хвост»
                 if (okKey && now < okLock) return@onPreviewKeyEvent true
@@ -761,14 +791,14 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                         hint = "как выглядит пульт в подсказке: Mi TV, Xiaomi с цифрами, Google TV, Google TV с цифрами",
                                         focused = !inRail && row == 0,
                                         active = !inRail && row == 0 && param,
-                                        trailing = "◄ " + REMOTE_PRESETS[model.remotePreset].name + " ►",
+                                        trailing = "◄ " + REMOTE_PRESETS.getOrNull(model.remotePreset)?.name ?: REMOTE_PRESETS[0].name + " ►",
                                     )
                                     Spacer(Modifier.height(12.dp))
                                     GroupTitle("Кнопки плеера")
                                     BIND_ACTIONS.forEachIndexed { i, a ->
                                         if (i > 0) Spacer(Modifier.height(8.dp))
                                         SettingCard(
-                                            modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[i + 1]),
+                                            modifier = Modifier.fillMaxWidth().bringIntoViewRequester(visAt(i + 1)),
                                             title = a.label,
                                             hint = a.hint,
                                             focused = !inRail && row == i + 1,
@@ -786,7 +816,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                 // схема пульта, как в справке: подсвечивается кнопка выбранной привязки
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(132.dp)) {
                                     GroupTitle("Пульт")
-                                    RemoteScheme(hl, REMOTE_PRESETS[model.remotePreset])
+                                    RemoteScheme(hl, REMOTE_PRESETS.getOrNull(model.remotePreset) ?: REMOTE_PRESETS[0])
                                 }
                             }
                         }
@@ -801,10 +831,11 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                     focused = false,
                                 )
                             } else {
+                                val wlVis = remember(wl.size) { List(wl.size) { BringIntoViewRequester() } }
                                 wl.forEachIndexed { i, it ->
                                     if (i > 0) Spacer(Modifier.height(8.dp))
                                     SettingCard(
-                                        modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[i.coerceAtMost(9)]),
+                                        modifier = Modifier.fillMaxWidth().bringIntoViewRequester(wlVis[i]),
                                         title = it.title,
                                         hint = (if (it.added > 0L) "добавлено ${fmtDay(it.added)} · " else "") + "OK — убрать из списка",
                                         focused = !inRail && row == i,
@@ -819,7 +850,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[0]),
                                 title = "Сохранить бэкап настроек в файл",
                                 hint = backupMsg.ifBlank {
-                                    "все настройки, плейлист с EPG, кнопки и статистика → файл backupДДММГГ.json в папке Android/data/com.drts.tv/files/ на этом ТВ"
+                                    "все настройки, плейлист с EPG, кнопки и статистика → файл backupДДММГГ.json в папке «Бэкапы drtsTV» (видна в окне восстановления)"
                                 },
                                 focused = !inRail && row == 0,
                                 trailing = "OK",
@@ -829,7 +860,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                 modifier = Modifier.fillMaxWidth().bringIntoViewRequester(vis[1]),
                                 title = "Восстановить из бэкапа…",
                                 hint = restoreMsg.ifBlank {
-                                    "выбрать файл backup*.json из Android/data/com.drts.tv/files/ и вернуть настройки, плейлисты и статистику (приложение перезапустится)"
+                                    "выбрать «Бэкапы drtsTV» → файл backup*.json — вернуть настройки, плейлисты и статистику (приложение перезапустится)"
                                 },
                                 focused = !inRail && row == 1,
                                 trailing = "OK",
@@ -958,8 +989,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                 focused = !inRail && row == 5,
                                 title = "Бэкап и восстановление",
                                 lines = listOf(
-                                    "• «Сохранить бэкап» — файл backupДДММГГ.json в папке /storage/emulated/0/Android/data/com.drts.tv/files/ (или «Android/data/com.drts.tv/files/» в файловом менеджере).",
-                                    "• «Восстановить из бэкапа» — выбрать backup*.json оттуда же: вернутся настройки, плейлисты и статистика, приложение перезапустится.",
+                                    "• «Сохранить бэкап» — файл backupДДММГГ.json в приватной папке приложения (кнопки, тема, плейлисты с логинами — другим приложениям недоступна). Для переноса на другой ТВ — «Передать настройки» через телефон (QR).",
+                                    "• «Восстановить из бэкапа» — в файловом окне открыть «Бэкапы drtsTV» и выбрать backup*.json: вернутся настройки, плейлисты и статистика, приложение перезапустится.",
                                 ),
                             )
                         }
@@ -976,13 +1007,13 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
         // ---------- окна ----------
         when (win) {
             "playlists" -> PlaylistsWindow(model = model, sel = winSel, counts = plCounts)
-            "pl_menu" -> PlMenuWindow(pl = plTarget, sel = winSel, isActive = plTarget?.id == model.active?.id)
+            "pl_menu" -> PlMenuWindow(pl = plCur, sel = winSel, isActive = plCur?.id == model.active?.id)
             "pl_tag" -> PlTagWindow(
-                pl = plTarget,
-                onSave = { tag -> plTarget?.let { model.setTag(it, tag) }; winSel = 2; okLock = SystemClock.uptimeMillis() + 350; win = "pl_menu" },
+                pl = plCur,
+                onSave = { tag -> plCur?.let { model.setTag(it, tag) }; winSel = 2; okLock = SystemClock.uptimeMillis() + 350; win = "pl_menu" },
                 onCancel = { winSel = 2; okLock = SystemClock.uptimeMillis() + 350; win = "pl_menu" },
             )
-            "pl_del" -> PlDelWindow(pl = plTarget, sel = winSel)
+            "pl_del" -> PlDelWindow(pl = plCur, sel = winSel)
             "epg" -> EpgWindow(model = model, sel = winSel)
             "epg_custom" -> EpgCustomWindow(model, onClose = { winSel = 0; okLock = SystemClock.uptimeMillis() + 350; win = "epg" })
             "check" -> CheckWindow(
@@ -995,7 +1026,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
             "sync_rx" -> SyncWindow(tx = false)
             "lic" -> LicWindow()
         }
-        if (showHelp) RemoteHelpOverlay(model.osdAlpha, preset = REMOTE_PRESETS[model.remotePreset])
+        if (showHelp) RemoteHelpOverlay(model.osdAlpha, preset = REMOTE_PRESETS.getOrNull(model.remotePreset) ?: REMOTE_PRESETS[0])
     }
 }
 
@@ -1112,6 +1143,12 @@ fun RefreshGlyph(color: Color, size: Dp = 22.dp) {
 private fun PlaylistsWindow(model: AppModel, sel: Int, counts: Map<Long, Pair<Int, Int>>) {
     val playlists = model.playlists
     val act = model.active
+    val sc = rememberScrollState()
+    val stepPx = with(androidx.compose.ui.platform.LocalDensity.current) { 76.dp.toPx() }.toInt()
+    // выбранная строка не должна уезжать за экран при длинном списке
+    LaunchedEffect(sel, playlists.size) {
+        sc.animateScrollTo(((sel - 2).coerceAtLeast(0) * stepPx).coerceIn(0, sc.maxValue))
+    }
     Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
         Column(
             Modifier
@@ -1126,7 +1163,7 @@ private fun PlaylistsWindow(model: AppModel, sel: Int, counts: Map<Long, Pair<In
             Text("OK — меню плейлиста: открыть, обновить, задать тег, удалить",
                 color = C.Text2, fontSize = 13.sp)
             Spacer(Modifier.height(10.dp))
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.verticalScroll(sc)) {
                 if (playlists.isEmpty()) {
                     WinRow(title = "Плейлистов пока нет", hint = "добавьте файл .m3u или ссылку", focused = false)
                 }
@@ -1311,9 +1348,19 @@ private fun PlDelWindow(pl: Playlist?, sel: Int) {
 
 private fun maskUrl(u: String): String {
     if (u.startsWith("file:")) return u
-    val parts = u.split("/").toMutableList()
+    // scheme://user:pass@host — логин и пароль в открытом виде не показываем
+    val noAuth = Regex("^([A-Za-z][A-Za-z0-9+.-]*://)([^/@]+)@").replace(u) { m -> m.groupValues[1] + "•••:•••@" }
+    val parts = noAuth.split("/").toMutableList()
     return parts.joinToString("/") { seg ->
-        if (seg.length >= 12 && seg.any { it.isDigit() }) seg.take(4) + "…" else seg
+        val q = seg.substringBefore('#').substringBefore('?')
+        when {
+            seg.length >= 12 && seg.any { it.isDigit() } -> seg.take(4) + "…"
+            // сегмент вида «логин/пароль»: буквы и цифры, без точки-расширения
+            seg.length >= 5 && !seg.contains('.') && seg.any { it.isLetter() } && seg.any { it.isDigit() } ->
+                seg.take(2) + "…"
+            q.length >= 12 && q.any { it.isDigit() } -> seg.take(4) + "…"
+            else -> seg
+        }
     }
 }
 
@@ -1336,7 +1383,7 @@ private fun EpgWindow(model: AppModel, sel: Int) {
             LazyColumn(Modifier.weight(1f, fill = false), state = st) {
                 itemsIndexed(EPG_SOURCES) { i, src ->
                     val desc = when {
-                        src.key == "custom" && model.epgCustom.isNotBlank() -> model.epgCustom
+                        src.key == "custom" && model.epgCustom.isNotBlank() -> maskUrl(model.epgCustom)
                         src.key == "playlist" -> model.epgPlaylistUrlShown()
                             .ifBlank { "адрес телепрограммы берётся из плейлиста (url-tvg в плейлисте не найден)" }
                         else -> src.desc
@@ -1539,6 +1586,8 @@ private fun CheckWindow(
     running: Boolean, started: Boolean,
     done: Int, total: Int, okN: Int, bad: List<ChannelCheck.Bad>,
 ) {
+    val badScroll = rememberLazyListState()
+    LaunchedEffect(bad.size) { if (bad.isNotEmpty()) badScroll.scrollToItem(bad.lastIndex) }
     Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
         Column(
             Modifier
@@ -1552,7 +1601,7 @@ private fun CheckWindow(
             Spacer(Modifier.height(4.dp))
             Text(
                 when {
-                    !started -> "Каждый канал: запрос плейлиста и первого сегмента (16 потоков, таймаут 5 с). " +
+                    !started -> "Каждый канал: запрос плейлиста и первого сегмента (4 потока, таймаут 5 с). " +
                         "Всего каналов: ${model.channels.size}. UA: ${model.streamUa()}"
                     running -> "Проверено $done из $total · работают $okN · не отвечают ${bad.size}"
                     else -> "Готово: проверено $total · работают $okN · не отвечают ${bad.size}"
@@ -1567,7 +1616,10 @@ private fun CheckWindow(
             Spacer(Modifier.height(12.dp))
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    bad.isNotEmpty() -> LazyColumn(Modifier.fillMaxSize()) {
+                    bad.isNotEmpty() -> LazyColumn(
+                        Modifier.fillMaxSize(),
+                        state = badScroll,   // список едет за найденными каналами (пультом LazyColumn не прокрутить)
+                    ) {
                         items(bad) { b ->
                             Row(
                                 Modifier.fillMaxWidth().padding(vertical = 5.dp),
@@ -1707,7 +1759,8 @@ internal fun WinButton(
 /** Окно синхронизации через телефон: QR на локальный сервер ТВ + статус. */
 @Composable
 private fun SyncWindow(tx: Boolean) {
-    val purl = if (tx && PairServer.syncToken.isNotEmpty()) PairServer.url + "/#t=" + PairServer.syncToken else PairServer.url
+    // Код доступа уже внутри PairServer.url (?k=…): он один для всех страниц сервера.
+    val purl = PairServer.url
     Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,

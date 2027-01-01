@@ -28,6 +28,9 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -150,7 +153,7 @@ private class StreamSourceFactory(
 }
 
 class AppModel(private val app: Context, private val scope: CoroutineScope) {
-    val db = Db(app)
+    val db = Db.get(app)
     private val prefs = app.getSharedPreferences("tv", Context.MODE_PRIVATE)
 
     /** Чтение long из prefs без падения на ClassCastException: после восстановления
@@ -228,7 +231,8 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         if (epgSource == "custom") return epgCustom
         if (epgSource == "playlist") return pl.epgPlaylistUrl.ifBlank { pl.epgUrl }
         val src = EPG_SOURCES.firstOrNull { it.key == epgSource }
-        return if (src == null || src.url.isEmpty()) pl.epgUrl else src.url
+        // автоподставленный адрес лежит в epgPlaylistUrl (в epgUrl его больше не закрепляем)
+        return if (src == null || src.url.isEmpty()) pl.epgUrl.ifBlank { pl.epgPlaylistUrl } else src.url
     }
     /** Фактический адрес телепрограммы для текущего источника (показываем в настройках). */
     fun epgUrlShown(): String {
@@ -562,7 +566,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     // Свежие каналы — в начале списка; храним имена, т.к. id меняются после обновления плейлиста.
     // 5 слотов, перезапись по FIFO; повторно открытый канал удаляется со старого места.
     private var histNames by mutableStateOf<List<String>>(emptyList())
-    private var histPos = -1
+    private val histPosA = java.util.concurrent.atomic.AtomicInteger(-1)
 
     init {
         com.drts.tv.C.setAccent(ACCENTS[accentIdx].color)
@@ -584,14 +588,15 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
 
     fun noteChannel(ch: Channel) {
         scope.launch(Dispatchers.IO) { db.bumpView(ch.name) }
-        if (histPos in histNames.indices && histNames[histPos] == ch.name) return
+        val hp = histPosA.get()
+        if (hp in histNames.indices && histNames[hp] == ch.name) return
         val names = ArrayList<String>(HIST_MAX)
         names += ch.name
         for (i in histNames.indices) {
             if (histNames[i] != ch.name && names.size < HIST_MAX) names += histNames[i]
         }
         histNames = names
-        histPos = 0
+        histPosA.set(0)
         prefs.edit().putString("history", names.joinToString("\n")).apply()
     }
 
@@ -613,16 +618,18 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     }
 
     /** Шаг по истории: delta = +1 — более ранний канал (вверх), -1 — более свежий (вниз). */
-    suspend fun historyStep(delta: Int): Channel? {
-        var i = histPos + delta
+    private val histLock = kotlinx.coroutines.sync.Mutex()
+
+    suspend fun historyStep(delta: Int): Channel? = histLock.withLock {
+        var i = histPosA.get() + delta
         while (i in histNames.indices) {
             val name = histNames[i]
             val ch = channels.firstOrNull { it.name == name }
                 ?: active?.let { pl -> withContext(Dispatchers.IO) { db.channelByName(pl.id, name) } }
-            if (ch != null) { histPos = i; return ch }
+            if (ch != null) { histPosA.set(i); return@withLock ch }
             i += delta
         }
-        return null
+        null
     }
 
     fun boot() {
@@ -638,9 +645,8 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
                     val pl = Playlist(kind = "M3U", name = "playlist.m3u8", url = localUrl, updatedAt = 0L)
                     val id = withContext(Dispatchers.IO) { db.addPlaylist(pl) }
                     pls = withContext(Dispatchers.IO) { db.playlists() }
+                    // синхронизация пойдёт общим путём ниже (updatedAt == 0): второй вызов не нужен
                     prefs.edit().putLong("last_playlist", id).apply()
-                    val saved = pls.firstOrNull { it.id == id }
-                    if (saved != null) sync(saved)
                 }
             }
             playlists = pls
@@ -666,7 +672,9 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
                     val per = epgPeriodHours
                     val applied = prefs.getString("epg_applied", "")
                     val age = System.currentTimeMillis() - pLong("epg_updated_at", 0L)
-                    if ((per > 0 && age > per * 3600_000L) || applied != epgSource) {
+                    // после неудачной попытки не дёргаем EPG чаще, чем раз в 20 минут
+                    val failAge = System.currentTimeMillis() - pLong("epg_fail_at", 0L)
+                    if (((per > 0 && age > per * 3600_000L) || applied != epgSource) && failAge > 20 * 60_000L) {
                         prefs.edit().putString("epg_applied", epgSource).apply()
                         refreshEpg(auto = true)
                     }
@@ -674,7 +682,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
             }
             booted = true
             // разово проставляем флаги архива из tvg-rec (иначе все каналы «без архива»)
-            if (pl != null && !prefs.getBoolean("catchup_v2", false)) {
+            if (pl != null && pl.kind == "M3U" && !prefs.getBoolean("catchup_v2", false)) {
                 val migPl = pl
                 scope.launch(Dispatchers.IO) {
                     try {
@@ -683,24 +691,38 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
                         db.updateCatchup(migPl.id, parsed.channels)
                         prefs.edit().putBoolean("catchup_v2", true).apply()
                         val fresh = db.channels(migPl.id)
+                        // канал ищем на IO (по имени, иначе по id) — в главном потоке к БД не ходим
+                        val lc = db.channelById(lastChannelId)?.takeIf { it.playlistId == migPl.id }
                         withContext(Dispatchers.Main) {
-                            if (active?.id == migPl.id) { channels = fresh; lastChannel = db.channelById(lastChannelId) }
+                            if (active?.id == migPl.id) {
+                                channels = fresh
+                                if (lc != null) lastChannel = lc
+                            }
                         }
+                    } catch (e: java.io.IOException) {
+                        // сеть недоступна — попробуем в следующий запуск, флаг не ставим
                     } catch (_: Throwable) {
+                        // разбор/ошибка БД: флаг ставим, иначе попытка на каждом запуске
+                        prefs.edit().putBoolean("catchup_v2", true).apply()
                     }
                 }
             }
         }
     }
 
+    /** Поколение запроса списка: устаревший результат не должен перетереть свежий. */
+    private var listGen = 0
+
     fun loadPlaylist(pl: Playlist) {
         active = pl
         prefs.edit().putLong("last_playlist", pl.id).apply()
         groupId = null
+        val my = ++listGen
         scope.launch {
             val (g, ch, st) = withContext(Dispatchers.IO) {
                 Triple(db.groups(pl.id), db.channels(pl.id), db.groupStats(pl.id))
             }
+            if (my != listGen) return@launch
             groups = g
             channels = ch
             groupStats = st
@@ -711,6 +733,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     fun refreshChannels() {
         val pl = active ?: return
         val gid = groupId
+        val my = ++listGen
         scope.launch {
             val (g, ch, st) = withContext(Dispatchers.IO) {
                 Triple(
@@ -719,6 +742,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
                     db.groupStats(pl.id)
                 )
             }
+            if (my != listGen) return@launch
             groups = g
             channels = ch
             groupStats = st
@@ -753,17 +777,20 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
     suspend fun setGroupChannels(id: Long?): List<Channel> {
         groupId = id
         val pl = active ?: return emptyList()
+        val my = ++listGen
         val ch = withContext(Dispatchers.IO) {
             if (id == -1L) db.channels(pl.id, null, favoritesOnly = true) else db.channels(pl.id, id)
         }
-        channels = ch
+        if (my == listGen) channels = ch
         return ch
     }
 
-    /** Бэкап настроек: все настройки (prefs), плейлисты с EPG, кнопки и статистика → backupДДММГГ.json. */
+    /** Бэкап настроек: все настройки (prefs), плейлисты с EPG, кнопки и статистика → backupДДММГГ.json.
+     *  Файл пишется в приватную папку приложения (filesDir/backups): в нём логины и пароли Xtream,
+     *  а общий каталог Android/data на Android 9 читают другие приложения. Виден в «Восстановить из бэкапа». */
     suspend fun exportBackup(): String? = withContext(Dispatchers.IO) {
         runCatching {
-            val dir = app.getExternalFilesDir(null) ?: app.filesDir
+            val dir = java.io.File(app.filesDir, "backups").apply { mkdirs() }
             val fmt = java.text.SimpleDateFormat("ddMMyy", java.util.Locale.US)
             val f = java.io.File(dir, "backup" + fmt.format(java.util.Date()) + ".json")
             val root = org.json.JSONObject()
@@ -803,7 +830,10 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
                 )
             }
             root.put("views", views)
-            f.writeText(root.toString(2), Charsets.UTF_8)
+            // Через временный файл: обрыв записи не оставит битый бэкап поверх старого.
+            val tmp = java.io.File(dir, f.name + ".tmp")
+            tmp.writeText(root.toString(2), Charsets.UTF_8)
+            if (!tmp.renameTo(f)) { f.delete(); if (!tmp.renameTo(f)) { tmp.copyTo(f, overwrite = true); tmp.delete() } }
             android.util.Log.i("drtsTV", "backup -> ${f.absolutePath} (${f.length()} Б)")
             f.absolutePath
         }.onFailure { android.util.Log.w("drtsTV", "backup error: $it") }.getOrNull()
@@ -835,6 +865,9 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         val ed = prefs.edit()
         val tj = root.optJSONObject("preftypes")
         pj.keys().forEach { k ->
+            // служебные ключи-кэши привязаны к базе этого ТВ — не переносим
+            if (k in setOf("epg_lm", "epg_etag", "epg_lm_url", "epg_merged1", "catchup_v2", "epg_updated_at", "epg_fail_at")) return@forEach
+            if (k.length > 64) return@forEach
             val raw = pj.opt(k)
             val hint = tj?.optString(k).orEmpty()
             fun toLong(): Long = when (raw) {
@@ -847,7 +880,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
                 "I" -> ed.putInt(k, toLong().toInt())
                 "L" -> ed.putLong(k, toLong())
                 "F" -> ed.putFloat(k, (raw as? Number)?.toFloat() ?: raw?.toString()?.toFloatOrNull() ?: 0f)
-                "S" -> ed.putString(k, raw?.toString() ?: "")
+                "S" -> ed.putString(k, (raw?.toString() ?: "").take(8192))
                 else -> when (raw) {
                     is Boolean -> ed.putBoolean(k, raw)
                     is Int -> ed.putInt(k, raw)
@@ -880,7 +913,8 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
      * список «Посмотреть» (в prefs), ручное избранное (★ по названиям каналов), статистика
      * просмотров и плейлисты (вместе с адресами EPG) — второй ТВ получает всё сразу.
      */
-    fun syncJson(): String? = runCatching {
+    suspend fun syncJson(): String? = withContext(Dispatchers.IO) {
+        runCatching {
         val root = org.json.JSONObject()
         root.put("app", "drtsTV")
         root.put("kind", "sync")
@@ -915,15 +949,18 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
             )
         }
         root.put("views", views)
-        root.put("playlists", db.playlistsJson())
-        root.toString()
-    }.onFailure { android.util.Log.w("drtsTV", "sync json error: $it") }.getOrNull()
+            root.put("playlists", db.playlistsJson())
+            root.toString()
+        }.onFailure { android.util.Log.w("drtsTV", "sync json error: $it") }.getOrNull()
+    }
 
     /** Применить синхронизацию, принятую с телефона. */
     suspend fun importSync(txt: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val root = org.json.JSONObject(txt)
+            if (txt.length > 8 * 1024 * 1024) error("файл синхронизации слишком большой")
             if (root.optString("app") != "drtsTV") error("это не файл синхронизации drtsTV")
+            if (root.has("kind") && root.optString("kind") != "sync") error("это не файл синхронизации настроек")
             val nPrefs = applyPrefsJson(root)
             val favs = root.optJSONArray("favorites")
             if (favs != null) {
@@ -941,40 +978,82 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
         }
     }
 
-    /** Принять синхронизацию по сети (телефон → ТВ) и перезапуститься. */
-    fun importSyncAndRestart(txt: String) {
+    /** Синхронизация с телефона: сначала спрашиваем подтверждение на ТВ.
+     *  Возвращает "" при успехе, иначе текст ошибки. */
+    var pendingSync by mutableStateOf<String?>(null); private set
+
+    fun offerSync(txt: String): String {
+        if (txt.length > 8 * 1024 * 1024) return "файл слишком большой"
+        val root = runCatching { org.json.JSONObject(txt) }.getOrNull() ?: return "это не JSON"
+        if (root.optString("app") != "drtsTV") return "это не файл синхронизации drtsTV"
+        if (root.has("kind") && root.optString("kind") != "sync") return "это не файл синхронизации настроек"
+        pendingSync = txt
+        return ""
+    }
+
+    fun answerSync(ok: Boolean) {
+        val t = pendingSync ?: return
+        pendingSync = null
+        if (ok) importSyncAndRestart(t)
+    }
+
+    /** Принять синхронизацию по сети (телефон → ТВ): разбор и запись на IO, результат — в onResult. */
+    fun importSyncAndRestart(txt: String, onResult: (Result<String>) -> Unit = {}) {
         scope.launch {
             val r = importSync(txt)
             android.util.Log.i("drtsTV", "sync import: ${r.getOrElse { it.message ?: "error" }}")
+            onResult(r)
             if (r.isFailure) return@launch
             // Плейлист пришёл с первого ТВ (адреса EPG — тоже): качаем каналы и телепрограмму, потом перезапуск.
             val pls = withContext(Dispatchers.IO) { db.playlists() }
             playlists = pls
-            val lid = prefs.getLong("last_playlist", 0L)
+            val lid = pLong("last_playlist", 0L)
             val pl = pls.firstOrNull { it.id == lid } ?: pls.firstOrNull()
             if (pl != null) sync(pl) { restartApp() } else restartApp()
+        }
+    }
+
+    /** Восстановление из бэкапа с перезапуском в scope модели: BACK в файловом окне его не отменит. */
+    fun importBackupAndRestart(path: String, onMsg: (String) -> Unit = {}) {
+        scope.launch {
+            val r = importBackup(path)
+            onMsg(r.getOrElse { "ошибка: ${it.message ?: "не удалось прочитать файл"}" })
+            if (r.isSuccess) {
+                kotlinx.coroutines.delay(1500)
+                restartApp()
+            }
         }
     }
 
     /** Перезапуск приложения (после восстановления бэкапа): будильник через 1 с, затем убиваем процесс. */
     fun restartApp() {
         runCatching {
-            val i = app.packageManager.getLaunchIntentForPackage(app.packageName) ?: return
-            i.addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            val pi = android.app.PendingIntent.getActivity(
-                app, 0, i,
-                android.app.PendingIntent.FLAG_ONE_SHOT or android.app.PendingIntent.FLAG_CANCEL_CURRENT or
-                    (if (android.os.Build.VERSION.SDK_INT >= 23) android.app.PendingIntent.FLAG_IMMUTABLE else 0)
-            )
-            val am = app.getSystemService(android.content.Context.ALARM_SERVICE) as android.app.AlarmManager
-            am.set(android.app.AlarmManager.RTC, System.currentTimeMillis() + 900, pi)
+            val i = app.packageManager.getLaunchIntentForPackage(app.packageName)
+            if (i != null) {
+                i.addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                val pi = android.app.PendingIntent.getActivity(
+                    app, 0, i,
+                    android.app.PendingIntent.FLAG_ONE_SHOT or android.app.PendingIntent.FLAG_CANCEL_CURRENT or
+                        (if (android.os.Build.VERSION.SDK_INT >= 23) android.app.PendingIntent.FLAG_IMMUTABLE else 0)
+                )
+                val am = app.getSystemService(android.content.Context.ALARM_SERVICE) as android.app.AlarmManager
+                am.set(android.app.AlarmManager.RTC, System.currentTimeMillis() + 900, pi)
+            }
         }
         runCatching { android.os.Process.killProcess(android.os.Process.myPid()) }
     }
 
+    private var syncJob: kotlinx.coroutines.Job? = null
+
     /** Полный цикл: скачать плейлист, сохранить, загрузить EPG. */
     fun sync(pl: Playlist, onDone: (Boolean) -> Unit = {}) {
-        scope.launch {
+        if (syncJob?.isActive == true) {
+            // уже идёт загрузка: второй прогон в ту же БД не запускаем
+            android.util.Log.i("drtsTV", "sync skipped: предыдущая загрузка ещё идёт")
+            onDone(true)
+            return
+        }
+        syncJob = scope.launch {
             syncError = null
             syncStage = "Загрузка плейлиста…"
             try {
@@ -985,9 +1064,13 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
                     }
                 }
                 android.util.Log.i("drtsTV", "sync ok: channels=${stats.channels} groups=${stats.groups} programs=${stats.programs} epgErr=${stats.epgError}")
-                val nowUp = System.currentTimeMillis()
-                prefs.edit().putLong("epg_updated_at", nowUp).apply()
-                epgUpdatedAt = nowUp
+                if (stats.epgError == null) {
+                    val nowUp = System.currentTimeMillis()
+                    prefs.edit().putLong("epg_updated_at", nowUp).remove("epg_fail_at").apply()
+                    epgUpdatedAt = nowUp
+                } else {
+                    prefs.edit().putLong("epg_fail_at", System.currentTimeMillis()).apply()
+                }
                 epgVersion += 1
                 syncStage = null
                 val pls = withContext(Dispatchers.IO) { db.playlists() }
@@ -1010,10 +1093,16 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
      * не изменился (304), ничего не скачиваем и не перестраиваем БД.
      */
     fun refreshEpg(auto: Boolean = false) {
+        // флаг ставим ДО launch: иначе два быстрых вызова (boot + ручной выбор) стартуют
+        // два параллельных импорта в одну БД
         if (epgUpdating) return
         val pl = active ?: return
+        epgUpdating = true
         scope.launch {
-            epgUpdating = true
+            val self = this
+            val checkActive: () -> Unit = {
+                if (!self.isActive) throw kotlinx.coroutines.CancellationException("epg отменён")
+            }
             epgStage = if (auto) "Телепрограмма: проверка обновления…" else "Телепрограмма: загрузка…"
             epgPercent = 0
             try {
@@ -1028,22 +1117,28 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
                 var bestProg = -1
                 var bestLive = 0
                 val cands = mutableListOf<Pair<String, String?>>(curUrl to null)
-                for (s in EPG_SOURCES) if (s.url.isNotEmpty() && s.url != curUrl) cands += s.url to s.key
+                // не больше двух запасных источников: полный перебор качает сотни мегабайт
+                EPG_SOURCES.asSequence().filter { it.url.isNotEmpty() && it.url != curUrl }.take(2)
+                    .forEach { cands += it.url to it.key }
                 for ((url, key) in cands) {
                     if (url.isBlank()) continue
+                    if (!isActive) break
                     val lm0 = prefs.getString("epg_lm", null)
                     val et0 = prefs.getString("epg_etag", null)
                     val cond = auto && key == null && prefs.getString("epg_lm_url", "") == url &&
-                        !(lm0.isNullOrBlank() && et0.isNullOrBlank())
+                        !(lm0.isNullOrBlank() && et0.isNullOrBlank()) &&
+                        withContext(Dispatchers.IO) { db.livePrograms(pl.id) } > 0
                     val n = try {
                         withContext(Dispatchers.IO) {
-                            Sync.syncEpg(app, pl.copy(epgUrl = url), if (cond) lm0 else null, if (cond) et0 else null) { st ->
+                            Sync.syncEpg(app, pl.copy(epgUrl = url), if (cond) lm0 else null, if (cond) et0 else null, checkActive = checkActive) { st ->
                                 scope.launch(Dispatchers.Main) {
                                     epgStage = st
                                     Regex("(\\d+)%").find(st)?.let { epgPercent = it.groupValues[1].toInt().coerceIn(0, 100) }
                                 }
                             }
                         }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         android.util.Log.w("drtsTV", "epg source $url failed: ${e.javaClass.simpleName}: ${e.message}")
                         continue
@@ -1060,7 +1155,7 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
                     prefs.edit().putString("epg_source", bestKey).putString("epg_applied", bestKey).apply()
                     if (bestUrl != lastUrl) {
                         withContext(Dispatchers.IO) {
-                            Sync.syncEpg(app, pl.copy(epgUrl = bestUrl)) { st ->
+                            Sync.syncEpg(app, pl.copy(epgUrl = bestUrl), checkActive = checkActive) { st ->
                                 scope.launch(Dispatchers.Main) {
                                     epgStage = st
                                     Regex("(\\d+)%").find(st)?.let { epgPercent = it.groupValues[1].toInt().coerceIn(0, 100) }
@@ -1073,13 +1168,19 @@ class AppModel(private val app: Context, private val scope: CoroutineScope) {
                 } else if (!accepted) {
                     android.util.Log.w("drtsTV", "epg: ни один источник не дал актуальной программы")
                 }
-                val nowUp = System.currentTimeMillis()
-                prefs.edit().putLong("epg_updated_at", nowUp).apply()
-                epgUpdatedAt = nowUp
-                if (accepted) {
+                if (accepted || bestKey != null) {
+                    val nowUp = System.currentTimeMillis()
+                    prefs.edit().putLong("epg_updated_at", nowUp).remove("epg_fail_at").apply()
+                    epgUpdatedAt = nowUp
                     epgVersion += 1
-                    android.util.Log.i("drtsTV", "epg refresh ok: source=$curUrl")
+                    if (accepted) android.util.Log.i("drtsTV", "epg refresh ok: source=$curUrl")
+                } else {
+                    // неудача: время не сдвигаем (иначе автообновление ждёт целый период),
+                    // только короткий backoff 20 минут
+                    prefs.edit().putLong("epg_fail_at", System.currentTimeMillis()).apply()
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.w("drtsTV", "epg refresh failed: ${e.javaClass.simpleName}: ${e.message}")
                 syncError = "Телепрограмма: ${e.message ?: e.javaClass.simpleName}"

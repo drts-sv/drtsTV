@@ -16,6 +16,35 @@ object Net {
     @Volatile
     private var boundVpn: Boolean = false
 
+    @Volatile
+    private var vpnWatcher: ConnectivityManager.NetworkCallback? = null
+
+    /** Одна подписка на VPN: переподключение туннеля rebind'ится само, без нового вызова bindVpn. */
+    private fun ensureVpnWatch(app: Context, cm: ConnectivityManager) {
+        if (vpnWatcher != null) return
+        synchronized(this) {
+            if (vpnWatcher != null) return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    bindVpn(app.applicationContext)
+                }
+                override fun onLost(network: android.net.Network) {
+                    // туннель ушёл: привязку снимаем и пробуем найти другой
+                    boundVpn = false
+                    bindVpn(app.applicationContext)
+                }
+            }
+            runCatching {
+                val req = android.net.NetworkRequest.Builder()
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(req, cb)
+                vpnWatcher = cb
+            }.onFailure { android.util.Log.w("drtsTV", "vpn watch: ${it.message}") }
+        }
+    }
+
     /**
      * На Mi TV провайдер доступен только через VPN (Amnezia), а он может быть
      * per-app. Привязываем процесс к VPN-сети, чтобы и HTTP, и ExoPlayer шли туда.
@@ -24,6 +53,7 @@ object Net {
     fun bindVpn(app: Context): Boolean {
         return try {
             val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            ensureVpnWatch(app, cm)
             val vpn = cm.allNetworks.firstOrNull { n ->
                 val caps = cm.getNetworkCapabilities(n) ?: return@firstOrNull false
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -105,6 +135,10 @@ object Net {
         meta: ((String?, String?) -> Unit)? = null, timeoutMs: Int = 30000,
     ): InputStream? {
         var current = urlStr.trim()
+        // локальный файл (EPG из файла): условных заголовков нет — просто открываем
+        if (current.startsWith("file:", true) || current.startsWith("content:", true)) {
+            return open(current, timeoutMs)
+        }
         var redirects = 0
         while (true) {
             val conn = (URL(current).openConnection() as HttpURLConnection).apply {
@@ -131,11 +165,22 @@ object Net {
         }
     }
 
-    fun getText(url: String, timeoutMs: Int = 30000): String {
+    /** Лимит распакованного тела ответа: поток-ссылка на .ts или gzip-бомба не должны съесть память. */
+    const val MAX_TEXT_BYTES = 64 * 1024 * 1024
+
+    fun getText(url: String, timeoutMs: Int = 30000, maxBytes: Int = MAX_TEXT_BYTES): String {
         open(url, timeoutMs).use { ins ->
             val bos = ByteArrayOutputStream()
-            ins.copyTo(bos, 64 * 1024)
-            return bos.toByteArray().toString(Charsets.UTF_8)
+            val buf = ByteArray(64 * 1024)
+            var total = 0
+            while (true) {
+                val n = ins.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) error("Ответ слишком большой (> ${maxBytes / (1024 * 1024)} МБ)")
+                bos.write(buf, 0, n)
+            }
+            return bos.toString("UTF-8")
         }
     }
 }

@@ -65,6 +65,13 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
         // -1 — служебная группа «Избранное»: каналы попадают туда автоматически по звёздочке
         if (gid == -1L) all.filter { it.favorite } else all.filter { it.groupId == gid }
     }
+    // счётчики групп одним проходом по каналам (раньше O(групп × каналов) на каждый элемент)
+    val groupCounts = remember(all, groups) {
+        val m = HashMap<Long, Int>()
+        for (ch in all) if (!ch.hidden) m[ch.groupId] = (m[ch.groupId] ?: 0) + 1
+        m[-1L] = all.count { it.favorite }
+        m
+    }
     val g = groups.getOrNull(gSel)
     val c = channels.getOrNull(cSel)
     val gMenu = if (g?.id == -1L) listOf(
@@ -95,15 +102,16 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
             model.db.groups(p.id, includeHidden = true) to model.db.channels(p.id, null, includeHidden = true)
         }
         // сверху всегда группа «Избранное» (id -1): подборка избранных каналов плейлиста
-        groups = listOf(Group(-1L, p.id, "★ Избранное", -1, false)) + gg
+        val full = listOf(Group(-1L, p.id, "★ Избранное", -1, false)) + gg
+        groups = full
         all = cc
-        gSel = if (keepG != null) gg.indexOfFirst { it.id == keepG }.let { if (it < 0) 0 else it } else 0
-        val gid = gg.getOrNull(gSel)?.id
-        val list = cc.filter { it.groupId == gid }
+        // индекс — в том же списке, что показывается (со служебной группой), иначе выбор съезжал
+        gSel = if (keepG != null) full.indexOfFirst { it.id == keepG }.let { if (it < 0) 0 else it } else 0
+        val gid = full.getOrNull(gSel)?.id ?: -1L
+        val list = if (gid == -1L) cc.filter { it.favorite } else cc.filter { it.groupId == gid }
         cSel = if (keepC != null) list.indexOfFirst { it.id == keepC }.let { if (it < 0) 0 else it } else 0
         model.refreshChannels()
     }
-    LaunchedEffect(gSel) { cSel = 0 }
     LaunchedEffect(pane, gSel, groups.size) {
         if (pane == 0) runCatching { gList.animateScrollToItem(gSel.coerceIn(0, (groups.size - 1).coerceAtLeast(0))) }
     }
@@ -129,7 +137,8 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
 
     fun edit(block: suspend () -> Unit) {
         sc.launch {
-            withContext(Dispatchers.IO) { block() }
+            val err = runCatching { withContext(Dispatchers.IO) { block() } }.exceptionOrNull()
+            if (err != null) model.syncError = "Не удалось сохранить: ${err.message ?: err.javaClass.simpleName}"
             tick++
         }
     }
@@ -141,8 +150,9 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
         else -> 0
     }
     fun winOk() {
-        val gg = g
-        val cc = c
+        // состояние читаем в момент действия: пока меню было открыто, списки могли обновиться
+        val gg = groups.getOrNull(gSel)
+        val cc = channels.getOrNull(cSel)
         when (win) {
             "g_menu" -> {
                 val act = gMenu.getOrNull(winSel).orEmpty()
@@ -181,6 +191,10 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
                 val code = ev.nativeKeyEvent.keyCode
                 val w = win
                 if (w != null) {
+                    if (code == KeyEvent.KEYCODE_BACK) {
+                        if (ev.type == KeyEventType.KeyDown) win = null
+                        return@onPreviewKeyEvent true
+                    }
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent true
                     val n = winCount()
                     when (code) {
@@ -192,18 +206,20 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
                             okLock = now + 300
                             winOk()
                         }
-                        else -> {}
+                        else -> return@onPreviewKeyEvent false
                     }
                     return@onPreviewKeyEvent true
                 }
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (code) {
                     KeyEvent.KEYCODE_DPAD_UP -> {
-                        if (pane == 0) gSel = (gSel - 1).coerceAtLeast(0) else cSel = (cSel - 1).coerceAtLeast(0)
+                        if (pane == 0) { gSel = (gSel - 1).coerceAtLeast(0); cSel = 0 }
+                        else cSel = (cSel - 1).coerceAtLeast(0)
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (pane == 0) gSel = (gSel + 1).coerceAtMost((groups.size - 1).coerceAtLeast(0))
-                        else cSel = (cSel + 1).coerceAtMost((channels.size - 1).coerceAtLeast(0))
+                        if (pane == 0) {
+                            gSel = (gSel + 1).coerceAtMost((groups.size - 1).coerceAtLeast(0)); cSel = 0
+                        } else cSel = (cSel + 1).coerceAtMost((channels.size - 1).coerceAtLeast(0))
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
                         val now = SystemClock.uptimeMillis()
@@ -214,6 +230,9 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> if (pane == 0 && g != null) pane = 1
                     KeyEvent.KEYCODE_DPAD_LEFT -> if (pane == 1) pane = 0
+                    // BACK раньше съедался этим обработчиком и не доходил до выхода с экрана
+                    KeyEvent.KEYCODE_BACK -> if (pane == 1) pane = 0 else onBack()
+                    else -> return@onPreviewKeyEvent false
                 }
                 true
             }
@@ -238,7 +257,7 @@ fun ChannelEditorScreen(model: AppModel, onBack: () -> Unit) {
                     LazyColumn(Modifier.weight(1f), state = gList) {
                         itemsIndexed(groups, key = { _, it -> it.id }) { i, gr ->
                             val on = pane == 0 && i == gSel
-                            val cnt = if (gr.id == -1L) all.count { it.favorite } else all.count { it.groupId == gr.id && !it.hidden }
+                            val cnt = groupCounts[gr.id] ?: 0
                             Column(
                                 Modifier
                                     .fillMaxWidth()

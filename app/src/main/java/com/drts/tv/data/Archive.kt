@@ -35,21 +35,37 @@ object Archive {
             out += Xtream.timeshiftUrl(base, pl.user, pl.pass, sid, startSec, durMin, m3u8 = true)
             val arch = if (ch.archiveMinutes > 0) ch.archiveMinutes else durMin
             out += Xtream.timeshiftUrl(base, pl.user, pl.pass, sid, startSec, arch, m3u8 = false)
-            val dt = SimpleDateFormat("yyyy-MM-dd:HH-mm", Locale.US).format(Date(prog.start))
+            // Xtream ждёт локальное время сервера: если узнали его пояс — считаем в нём, иначе в поясе ТВ
+            val fmt = SimpleDateFormat("yyyy-MM-dd:HH-mm", Locale.US)
+            tzCache["$base|${pl.user}"]?.let { fmt.timeZone = it }
+            val dt = fmt.format(Date(prog.start))
             out += "$base/timeshift/$u/$p/$durMin/$dt/$sid.ts"
         }
 
         val src = ch.catchupSource
         if (src.isNotBlank()) {
-            if (src.contains("\${") || src.contains("\$(")) {
-                out += src
-                    .replace("\${start}", startSec.toString())
-                    .replace("\${end}", endSec.toString())
-                    .replace("\${duration}", durMin.toString())
-                    .replace("\${lutc}", nowSec.toString())
-                    .replace("\${utc}", nowSec.toString())
-                    .replace("{start}", startSec.toString())
-                    .replace("{end}", endSec.toString())
+            val hasTpl = src.contains("\${") || src.contains("\$(") || src.contains("{")
+            if (hasTpl) {
+                // Kodi-схема: utc/start — начало передачи, utcend/end — конец,
+                // lutc/now/timestamp — текущее время, duration — минуты
+                val vars = mapOf(
+                    "start" to startSec.toString(),
+                    "utc" to startSec.toString(),
+                    "end" to endSec.toString(),
+                    "utcend" to endSec.toString(),
+                    "duration" to durMin.toString(),
+                    "lutc" to nowSec.toString(),
+                    "now" to nowSec.toString(),
+                    "timestamp" to nowSec.toString(),
+                )
+                var u = src
+                vars.forEach { (k, v) ->
+                    u = u.replace("\${$k}", v).replace("\$($k)", v).replace("{$k}", v)
+                }
+                out += u
+            } else if (src.startsWith("?") || src.startsWith("&")) {
+                // catchup="append": источник вида ?utc=... приклеивается к адресу канала
+                out += ch.streamUrl + src
             } else {
                 out += src
             }
@@ -59,6 +75,14 @@ object Archive {
             out += ch.streamUrl + sep + "utc=$startSec&lutc=$nowSec&duration=$durMin"
         }
         return out.toList()
+    }
+
+    /** Пояс сервера Xtream (server_info.timezone) по ключу host|user — для локального времени в ссылке. */
+    private val tzCache = java.util.concurrent.ConcurrentHashMap<String, java.util.TimeZone>()
+
+    fun rememberTz(host: String, user: String, tz: String) {
+        if (tz.isBlank()) return
+        runCatching { tzCache["${host.trimEnd('/')}|$user"] = java.util.TimeZone.getTimeZone(tz) }
     }
 
     private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8")

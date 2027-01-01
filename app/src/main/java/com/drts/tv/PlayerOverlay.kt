@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -151,7 +152,6 @@ internal class PlayerState(initial: PlayTarget) {
     // обратный отсчёт до автоповтора: длительность, момент повтора и тик для перерисовки
     var retryDurMs by mutableLongStateOf(0L)
     var retryUntil by mutableLongStateOf(0L)
-    var retryTick by mutableLongStateOf(0L)
     var buffering by mutableStateOf(true)
     var archPos by mutableLongStateOf(0L)
     var archWin by mutableLongStateOf(0L)
@@ -265,6 +265,8 @@ fun PlayerOverlay(
     var holdJob by remember { mutableStateOf<Job?>(null) }
     var keyJob by remember { mutableStateOf<Job?>(null) }
     var listJob by remember { mutableStateOf<Job?>(null) }
+    var listSeq by remember { mutableIntStateOf(0) }
+    var listOpenAt by remember { mutableLongStateOf(0L) }
     val listState = rememberLazyListState()
     val groupState = rememberLazyListState()
 
@@ -306,17 +308,23 @@ fun PlayerOverlay(
      *  поэтому подгоняем utc, чтобы правый край окна (автостарт плеера) пришёлся на цель. */
     fun openArchiveWindow(p: Program, cands: List<String>, targetOff: Long) {
         archJob?.cancel()
+        // пока ищем окно архива, предыдущий поток играть не должен
+        runCatching { player.stop() }
         archJob = scope.launch {
             val abs = p.start + targetOff
             var u = cands[0]
-            var w = fetchWindow(u)
-            var tries = 0
-            while (w != null && kotlin.math.abs(w.second - abs) > 4000L && tries < 3) {
-                val c2 = archiveCands(p, abs + (abs - w.second))
-                if (c2.isEmpty()) break
-                u = c2[0]
-                w = fetchWindow(u) ?: break
-                tries++
+            // общий таймаут: поиск окна (до 4 запросов плейлиста) не должен висеть бесконечно
+            val w = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+                var got = fetchWindow(u)
+                var tries = 0
+                while (got != null && kotlin.math.abs(got.second - abs) > 4000L && tries < 3) {
+                    val c2 = archiveCands(p, abs + (abs - got.second))
+                    if (c2.isEmpty()) break
+                    u = c2[0]
+                    got = fetchWindow(u) ?: break
+                    tries++
+                }
+                got
             }
             if (archiveProg == null || archiveProg != p) return@launch
             archWin = w?.first ?: abs
@@ -336,7 +344,7 @@ fun PlayerOverlay(
         }
     }
 
-    fun load(ch: Channel, prog: Program?, note: Boolean = true) {
+    fun load(ch: Channel, prog: Program?, note: Boolean = true, startOff: Long = 0L) {
         flushWatch()
         archJob?.cancel()
         seekJob?.cancel()
@@ -347,7 +355,9 @@ fun PlayerOverlay(
         archWin = 0L
         archWinEnd = 0L
         archOpenAt = 0L
-        archPos = 0L
+        archPos = startOff
+        archPosAt = startOff
+        archRefAt = System.currentTimeMillis()
         archPaused = false
         archDur = prog?.let { (it.end - it.start).coerceAtLeast(1L) } ?: 0L
         if (note) model.noteChannel(ch)
@@ -355,7 +365,7 @@ fun PlayerOverlay(
         // и перечитывает канал сам (LaunchedEffect(player) ниже)
         if (model.prepareBufFor(ch.name)) { buffering = true; error = null; return }
         val pl = model.active
-        val archUrls = if (prog != null && pl != null) Archive.urls(pl, ch, prog) else emptyList()
+        val archUrls = if (prog != null && pl != null) archiveCands(prog, prog.start + startOff) else emptyList()
         val cands = if (archUrls.isNotEmpty()) archUrls else candidates(model, ch, prog)
         urls = cands
         urlIdx = 0
@@ -421,25 +431,32 @@ fun PlayerOverlay(
     /** Загрузить каналы и их текущие передачи для панели списка каналов. */
     fun loadList(gid: Long?) {
         listJob?.cancel()
+        listSeq += 1
+        val gen = listSeq
         listLoading = true
         listJob = scope.launch {
             try {
                 val chs = model.groupChannels(gid)
                 val progs = model.currentPrograms(chs.map { it.id }, System.currentTimeMillis())
+                if (gen != listSeq) return@launch
                 listChannels = chs
                 listProgs = progs
                 val i = chs.indexOfFirst { it.id == channel.id }
                 listSel = if (i >= 0) i else 0
-                listLoading = false
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 android.util.Log.w("drtsTV", "chlist error: ${e.message}")
-                listLoading = false
+            } finally {
+                // отменённая загрузка не должна снимать индикатор более новой
+                if (gen == listSeq) listLoading = false
             }
         }
     }
 
     /** Открыть список каналов: данные стартуют сразу, панель не мигает «пусто → загрузка → список». */
     fun openList() {
+        listOpenAt = android.os.SystemClock.uptimeMillis()
         listGroupOpen = false
         listChannels = emptyList()
         listProgs = emptyMap()
@@ -472,7 +489,7 @@ fun PlayerOverlay(
         }
     }
 
-    fun runAction(act: String) {
+    fun runAction(act: String, fromHold: Boolean = false) {
         when (act) {
             "chlist" -> openList()
             "favorites" -> openFavs()
@@ -482,14 +499,22 @@ fun PlayerOverlay(
             "info", "ok" -> { osd = !osd; osdTick += 1 }
             "detail" -> {
                 val p0 = curProg
-                if (p0 != null) { detailProg = p0; detailFresh = true } else { osd = true; osdTick += 1 }
+                // однократный OK: флаг нужен только если описание открыто удержанием OK (ждём её отпускания)
+                if (p0 != null) { detailProg = p0; detailFresh = fromHold } else { osd = true; osdTick += 1 }
             }
             "watchlist" -> { wlSel = 0; osd = false; wlOpen = true }
         }
     }
 
+    // отсечка дребезга перемотки: одно окно архива на нажатие (автоповтор и быстрые
+    // нажатия не должны запускать параллельные запросы плейлиста архива)
+    val seekGuard = remember { longArrayOf(0L) }
+
     /** Перемотка: в архиве — по позиции передачи, в эфире — вход в отложенный просмотр (архив с ~70 с назад). */
     fun seekBy(deltaMs: Long) {
+        val t0 = android.os.SystemClock.uptimeMillis()
+        if (t0 - seekGuard[0] < 350L) return
+        seekGuard[0] = t0
         val nowMs = System.currentTimeMillis()
         seekTick += 1
         // эфир: включаем «архив текущей передачи» (провайдер отдаёт архив не ближе ~60 с к эфиру)
@@ -501,15 +526,21 @@ fun PlayerOverlay(
             // проверку — до перевода состояния в «архив»: иначе значок АРХИВ и пауза в архиве при живом потоке
             if (liveOff < 75_000L) return // передача только началась — архив ещё не отдаётся
             p = cp
+            val targetLive = (liveOff - 70_000L).coerceAtLeast(0L)
+            val tgt = cp.start + targetLive
+            // ссылки на архив проверяем ДО перевода состояния в «архив»: если их нет,
+            // остаёмся в эфире (иначе значок АРХИВ и пауза на живом потоке)
+            val cands = archiveCands(cp, tgt)
+            if (cands.isEmpty()) {
+                seekOpen = true; osd = true; osdTick += 1
+                return
+            }
             archiveProg = cp
             archDur = (cp.end - cp.start).coerceAtLeast(1L)
             archWin = 0L; archWinEnd = 0L; archOpenAt = 0L
-            val targetLive = (liveOff - 70_000L).coerceAtLeast(0L)
-            val tgt = cp.start + targetLive
             seekOpen = true; osd = true; osdTick += 1
             archPos = targetLive; archPosAt = targetLive; archRefAt = nowMs
-            val cands = archiveCands(cp, tgt)
-            if (cands.isNotEmpty()) openArchiveWindow(cp, cands, targetLive)
+            openArchiveWindow(cp, cands, targetLive)
             return
         }
         val total = (p.end - p.start).coerceAtLeast(1000L)
@@ -591,6 +622,44 @@ fun PlayerOverlay(
         }
     }
 
+    /** Зафиксировать позицию архива «сейчас» (перед повтором/ошибкой): часы архива останавливаются. */
+    fun pinArchivePos() {
+        val ap = archiveProg ?: return
+        val nowMs = System.currentTimeMillis()
+        val total = (ap.end - ap.start).coerceAtLeast(1000L)
+        val maxOff = if (ap.end > nowMs) (nowMs - 70_000L - ap.start).coerceAtLeast(0L)
+        else (total - 1000L).coerceAtLeast(0L)
+        val pos = (archPosAt + (nowMs - archRefAt)).coerceIn(0L, maxOff)
+        archPos = pos; archPosAt = pos; archRefAt = nowMs
+    }
+
+    /** Поток закончился (STATE_ENDED): в эфире — обычный повтор, в архиве — с текущей позиции. */
+    fun onStreamEnded() {
+        val ap = archiveProg
+        if (ap == null) {
+            errorNet = true
+            error = "Поток прервался"
+            return
+        }
+        pinArchivePos()
+        val nowMs = System.currentTimeMillis()
+        val total = (ap.end - ap.start).coerceAtLeast(1000L)
+        val maxOff = if (ap.end > nowMs) (nowMs - 70_000L - ap.start).coerceAtLeast(0L)
+        else (total - 1000L).coerceAtLeast(0L)
+        if (archPosAt >= maxOff - 2_000L) {
+            // упёрлись в конец передачи: дальше — следующая в архиве или эфир
+            seekBy(model.seekSec * 1000L)
+        } else {
+            val cands = archiveCands(ap, ap.start + archPosAt)
+            if (cands.isNotEmpty()) openArchiveWindow(ap, cands, archPosAt)
+            else {
+                archPaused = false
+                errorNet = false
+                error = "Архив недоступен"
+            }
+        }
+    }
+
     /** Пауза/продолжить (кнопка в плашке перемотки, OK). */
     fun togglePause() {
         val nowMs = System.currentTimeMillis()
@@ -633,11 +702,14 @@ fun PlayerOverlay(
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) { retryN = 0; errorNet = false }
+                if (state == Player.STATE_ENDED) onStreamEnded()
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playingNow = isPlaying
             }
             override fun onPlayerError(e: PlaybackException) {
+                // фиксируем позицию архива до перезагрузки — повтор продолжит с места обрыва
+                pinArchivePos()
                 // пробуем следующий вариант ссылки (для архива их несколько)
                 if (urlIdx + 1 < urls.size) {
                     urlIdx += 1
@@ -648,16 +720,19 @@ fun PlayerOverlay(
                     player.playWhenReady = true
                 } else {
                     buffering = false
-                    android.util.Log.w("drtsTV", "player error ${e.errorCodeName}: ${e.message}")
+                    // имя канала на момент сбоя: пока идёт повтор и автопереключение, channel успеет смениться
+                    val failName = channel.name
+                    val failCode = e.errorCodeName
+                    android.util.Log.w("drtsTV", "player error $failCode: ${e.message} [$failName]")
                     errorNet = isNetError(e)
                     error = friendlyStreamError(e)
                     // статистика сбоев по каналу (экран статистики)
                     runCatching {
-                        scope.launch(Dispatchers.IO) { model.db.addFail(channel.name, e.errorCodeName) }
+                        scope.launch(Dispatchers.IO) { runCatching { model.db.addFail(failName, failCode) } }
                     }
                     // адаптивный буфер: отстал от эфира — уменьшаем, сетевые сбои — увеличиваем;
                     // при смене плеер пересоздаётся и перечитывает канал (LaunchedEffect(player))
-                    model.adaptBufOnError(channel.name, e.errorCodeName)
+                    model.adaptBufOnError(failName, failCode)
                 }
             }
         }
@@ -678,7 +753,8 @@ fun PlayerOverlay(
             if (initial.archive && initial.program != null) load(initial.channel, initial.program)
             else load(initial.channel, null)
         } else {
-            load(channel, archiveProg)
+            // пересоздание плеера (другой буфер) — с той же позиции архива, а не с нуля
+            load(channel, archiveProg, startOff = archPosAt)
         }
     }
     // Фокус возвращается к плееру, когда закрываются окна поверх него.
@@ -692,26 +768,18 @@ fun PlayerOverlay(
         val d = when (retryN) { 0 -> 2_000L; 1 -> 3_000L; 2 -> 5_000L; else -> 8_000L }
         retryDurMs = d
         retryUntil = android.os.SystemClock.uptimeMillis() + d
-        retryTick = android.os.SystemClock.uptimeMillis()
         delay(d)
         val ua = if (errorNet) model.cycleStreamUa() else null
         val osdWas = osd
         retryN += 1
-        load(channel, archiveProg, note = false)
+        load(channel, archiveProg, note = false, startOff = archPosAt)
         osd = osdWas
     }
 
-    // обратный отсчёт до повтора перерисовывается ~15 раз в секунду
-    LaunchedEffect(error) {
-        while (error != null) {
-            retryTick = android.os.SystemClock.uptimeMillis()
-            delay(70)
-        }
-    }
-
     // Короткий BACK: закрываем окна поверх плеера (описание → список → OSD), сам плеер остаётся.
-    DisposableEffect(Unit) {
-        val token = BackHub.push {
+    // Обработчик берётся из последней композиции: после смены плеера (другой буфер) старый
+    // `load` управлял бы уже выброшенным экземпляром.
+    val backLatest = rememberUpdatedState<() -> Unit>({
             when {
                 wlOpen -> { wlOpen = false; wlJob?.cancel() }
                 favOpen -> { favOpen = false; favJob?.cancel() }
@@ -726,7 +794,9 @@ fun PlayerOverlay(
                     if (BackHub.requestExit()) BackHub.exitApp()
                 }
             }
-        }
+    })
+    DisposableEffect(Unit) {
+        val token = BackHub.push { backLatest.value() }
         onDispose { BackHub.remove(token) }
     }
 
@@ -790,7 +860,9 @@ fun PlayerOverlay(
     LaunchedEffect(digits) {
         if (digits.isNotEmpty()) {
             delay(1600)
+            val want = digits.toIntOrNull()
             digits = ""
+            model.channels.firstOrNull { it.num == want }?.let { load(it, null) }
         }
     }
 
@@ -806,6 +878,8 @@ fun PlayerOverlay(
                 // плашка перемотки — модальный режим: перемотка / пауза, выход только BACK
                 if (seekOpen) {
                     if (ev.type == KeyEventType.KeyDown) {
+                        // автоповтор удержанной ◄/► не гонит перемотку: одно нажатие — одно окно
+                        if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
                         when (code) {
                             KeyEvent.KEYCODE_BACK -> return@onPreviewKeyEvent false
                             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND,
@@ -813,8 +887,9 @@ fun PlayerOverlay(
                             KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
                             KeyEvent.KEYCODE_MEDIA_NEXT -> seekBy(model.seekSec * 1000L)
                             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
-                            KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-                            KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> togglePause()
+                            KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> togglePause()
+                            KeyEvent.KEYCODE_MEDIA_PLAY -> if (!player.playWhenReady) togglePause()
+                            KeyEvent.KEYCODE_MEDIA_PAUSE -> if (player.playWhenReady) togglePause()
                             // вниз — скрыть плашку перемотки и вернуть инфо-плашку
                             KeyEvent.KEYCODE_DPAD_DOWN -> { seekOpen = false; osd = true; osdTick += 1 }
                             else -> {}
@@ -840,7 +915,7 @@ fun PlayerOverlay(
                 }
                 // ошибка потока: OK — повторить попытку
                 if (error != null && isOk && !listOpen && !histOpen && !favOpen && !wlOpen) {
-                    if (ev.type == KeyEventType.KeyDown) load(channel, archiveProg)
+                    if (ev.type == KeyEventType.KeyDown) load(channel, archiveProg, startOff = archPosAt)
                     return@onPreviewKeyEvent true
                 }
                 // OK: короткое — плашка канала, долгое — описание передачи.
@@ -856,13 +931,13 @@ fun PlayerOverlay(
                             centerLongFired = false
                             holdJob?.cancel()
                             if (lAct != null && !osd) {
-                                HoldRing.show(lAct, 1800)
+                                HoldRing.show(lAct, 900)
                                 holdJob = scope.launch {
                                     delay(900)
                                     if (!centerLongFired) {
                                         centerLongFired = true
                                         HoldRing.hide()
-                                        runAction(lAct)
+                                        runAction(lAct, fromHold = true)
                                     }
                                 }
                             }
@@ -932,6 +1007,9 @@ fun PlayerOverlay(
                     }
                     if (listLoading) return@onPreviewKeyEvent true
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    // кнопка, которой открыли список, ещё удерживается — её автоповтор не листает список
+                    if (ev.nativeKeyEvent.repeatCount > 0 &&
+                        android.os.SystemClock.uptimeMillis() - listOpenAt < 900L) return@onPreviewKeyEvent true
                     if (listGroupOpen) {
                         val n = groupEntries.size.coerceAtLeast(1)
                         return@onPreviewKeyEvent when (code) {
@@ -1027,7 +1105,7 @@ fun PlayerOverlay(
                     if (kname == "up" && osd) {
                         if (ev.type == KeyEventType.KeyDown) {
                             val p0 = curProg
-                            if (p0 != null) { osd = false; detailProg = p0; detailFresh = true } else osdTick += 1
+                            if (p0 != null) { osd = false; detailProg = p0; detailFresh = false } else osdTick += 1
                         }
                         return@onPreviewKeyEvent true
                     }
@@ -1041,14 +1119,14 @@ fun PlayerOverlay(
                             // пришло с repeatCount>0 (пульт), всё равно стартуем кольцо и таймер
                             if (lAct != null && !osd) {
                                 if (keyJob == null && !keyLongFired) {
-                                    HoldRing.show(lAct, 1920)
+                                    HoldRing.show(lAct, 900)
                                     keyJob = scope.launch {
-                                        delay(1920)
+                                        delay(900)
                                         if (!keyLongFired) {
                                             keyLongFired = true
                                             HoldRing.hide()
                                             keyJob = null
-                                            runAction(lAct)
+                                            runAction(lAct, fromHold = true)
                                         }
                                     }
                                 }
@@ -1069,7 +1147,7 @@ fun PlayerOverlay(
                 // UP при открытой плашке информации (если ▲ переназначили) — подробное описание передачи
                 if (code == KeyEvent.KEYCODE_DPAD_UP && osd) {
                     val p0 = curProg
-                    if (p0 != null) { osd = false; detailProg = p0; detailFresh = true }
+                    if (p0 != null) { osd = false; detailProg = p0; detailFresh = false }
                     return@onPreviewKeyEvent true
                 }
 
@@ -1081,10 +1159,13 @@ fun PlayerOverlay(
                 }
 
                 if (code in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9) {
-                    digits = (if (digits.length >= 3) "" else digits) + (code - KeyEvent.KEYCODE_0)
-                    digits.toIntOrNull()?.let { want ->
-                        val idx = model.channels.indexOfFirst { it.num == want }
-                        if (idx >= 0) load(model.channels[idx], null)
+                    // копим номер: переключаем сразу, только если его нельзя продолжить (нет 10..19 при «1»)
+                    digits = (if (digits.length >= 4) "" else digits) + (code - KeyEvent.KEYCODE_0)
+                    val want = digits.toIntOrNull()
+                    if (want != null) {
+                        val exact = model.channels.firstOrNull { it.num == want }
+                        val longer = model.channels.any { it.num in (want * 10 + 1)..(want * 10 + 9) }
+                        if (exact != null && !longer) { load(exact, null); digits = "" }
                     }
                     return@onPreviewKeyEvent true
                 }
@@ -1443,7 +1524,7 @@ fun PlayerOverlay(
             show = osd && !menusOpen && !seekOpen,
             showErrorBanner = !menusOpen && error != null,
             osdA = model.osdAlpha,
-            retryLeftMs = if (error != null && retryUntil > 0L) (retryUntil - retryTick).coerceAtLeast(0L) else 0L,
+            retryUntilMs = if (error != null) retryUntil else 0L,
             retryDurMs = retryDurMs,
             retryNet = errorNet,
         )
@@ -1551,10 +1632,22 @@ private fun PlayerOsdPanel(
     show: Boolean,
     showErrorBanner: Boolean,
     osdA: Float = 1f,
-    retryLeftMs: Long = 0L,
+    retryUntilMs: Long = 0L,
     retryDurMs: Long = 0L,
     retryNet: Boolean = false,
 ) {
+    // обратный отсчёт до авто-повтора тикает здесь: плеер целиком не перерисовывается
+    val retryLeftMs by produceState(
+        initialValue = if (retryUntilMs > 0L) (retryUntilMs - android.os.SystemClock.uptimeMillis()).coerceAtLeast(0L) else 0L,
+        retryUntilMs,
+    ) {
+        if (retryUntilMs <= 0L) return@produceState
+        while (true) {
+            value = (retryUntilMs - android.os.SystemClock.uptimeMillis()).coerceAtLeast(0L)
+            if (value <= 0L) break
+            delay(250)
+        }
+    }
     AnimatedVisibility(visible = show, enter = fadeIn(tween(240)), exit = fadeOut(tween(170))) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             Row(

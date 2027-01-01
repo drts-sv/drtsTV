@@ -24,6 +24,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 
 /** Пункт справки: плашка клавиши, пояснение и кнопки пульта для подсветки. */
 data class HelpRow(val keys: String, val text: String, val btn: Set<String>)
@@ -102,9 +107,19 @@ fun RemoteHelpOverlay(
     osdA: Float = 1f, sel: Int = -1, binds: Map<String, String> = emptyMap(),
     preset: RemotePreset = REMOTE_PRESETS[0]
 ) {
-    val groups = listOf("ПЛЕЕР" to helpPlayerRows(binds), "ГИД (телегид)" to HELP_GUIDE_ROWS)
-    val flat = groups.flatMap { it.second }
-    val hl = flat.getOrNull(sel)?.btn ?: emptySet()
+    // списки и подсветка не пересобираются на каждое перемещение выделения
+    val groups = remember(binds) { listOf("ПЛЕЕР" to helpPlayerRows(binds), "ГИД (телегид)" to HELP_GUIDE_ROWS) }
+    val flat = remember(groups) { groups.flatMap { it.second } }
+    val hl = remember(flat, sel) { flat.getOrNull(sel)?.btn ?: emptySet() }
+    val sc = rememberScrollState()
+    val rowPx = with(androidx.compose.ui.platform.LocalDensity.current) { 26.dp.toPx() }.toInt()
+    val viewH = with(androidx.compose.ui.platform.LocalDensity.current) { 520.dp.toPx() }.toInt()
+    // на 720p часть строк не помещалась — держим выделение в видимой области
+    LaunchedEffect(sel, rowPx) {
+        if (sel < 0) return@LaunchedEffect
+        val target = (sel * rowPx - viewH / 2 + rowPx).coerceIn(0, sc.maxValue)
+        sc.animateScrollTo(target)
+    }
     // как остальные OSD-плашки: снизу, радиус 14 dp, фон панели с прозрачностью OSD, без затемнения экрана
     Box(
         Modifier.fillMaxSize().padding(bottom = 76.dp),
@@ -119,7 +134,7 @@ fun RemoteHelpOverlay(
                 .padding(horizontal = 26.dp, vertical = 18.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(sc)) {
                 var idx = 0
                 groups.forEachIndexed { gi, (title, rows) ->
                     if (gi > 0) Spacer(Modifier.height(8.dp))

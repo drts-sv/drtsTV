@@ -104,7 +104,6 @@ fun GuideScreen(
         mutableIntStateOf(groupOptions.indexOfFirst { it.value == model.groupId }.coerceAtLeast(0))
     }
     var selCh by remember { mutableIntStateOf(-1) }
-    var selProg by remember { mutableIntStateOf(0) }
     var programs by remember { mutableStateOf<List<Program>>(emptyList()) }
     var digitBuf by remember { mutableStateOf("") }
     var digitJob by remember { mutableStateOf<Job?>(null) }
@@ -113,6 +112,9 @@ fun GuideScreen(
     val detailStep = with(LocalDensity.current) { 140.dp.toPx() }
     LaunchedEffect(detail) { if (detail != null) detailScroll.scrollTo(0) }
     var centerLongFired by remember { mutableStateOf(false) }
+    // OK, нажатый в этом окне: отпускание OK после выбора категории/закрытия описания
+    // не должно запускать канал
+    var okDown by remember { mutableStateOf(false) }
     var detailFresh by remember { mutableStateOf(false) }
     var guideReady by remember { mutableStateOf(false) }
     var holdJob by remember { mutableStateOf<Job?>(null) }
@@ -163,6 +165,17 @@ fun GuideScreen(
         slotsFor(programs, windowStart, windowEnd)
     }
 
+    // курсор в колонке передач: при входе, смене канала/группы/окна и после загрузки EPG
+    // всегда встаём на передачу, которая идёт сейчас (а не на первую в окне)
+    var selProg by remember(sel?.id, windowStart, programs) {
+        mutableIntStateOf(if (selSlots.isEmpty()) 0 else {
+            val w = System.currentTimeMillis()
+            val cur = selSlots.indexOfFirst { w in it.start until it.end }
+            val idx = if (cur >= 0) cur else selSlots.indexOfFirst { it.end > w }.let { if (it >= 0) it else 0 }
+            idx.coerceIn(0, selSlots.lastIndex)
+        })
+    }
+
     fun gridIndexForNow(): Int {
         val w = refTime
         val i = selSlots.indexOfFirst { w in it.start until it.end }
@@ -176,40 +189,32 @@ fun GuideScreen(
     LaunchedEffect(groupSel, groupOptions.size) {
         groupScroll.animateScrollToItem(groupSel.coerceIn(0, groupOptions.lastIndex.coerceAtLeast(0)))
     }
-    // при смене суток / канала / после загрузки — встаём на передачу «по времени суток»
-    LaunchedEffect(windowStart, programs, sel?.id) {
-        selProg = if (selSlots.isEmpty()) 0 else gridIndexForNow().coerceIn(0, selSlots.lastIndex)
-        guideReady = true
-    }
     // прокрутка передач вслед за выделением (дальний прыжок — сразу, без долгой анимации)
     LaunchedEffect(selProg, area, selSlots.size, sel?.id) {
         if (area == Area.GRID && selSlots.isNotEmpty()) {
             val target = (selProg - 2).coerceAtLeast(0).coerceAtMost(selSlots.lastIndex)
-            if (kotlin.math.abs(target - progState.firstVisibleItemIndex) > 20) progState.scrollToItem(target)
+            if (kotlin.math.abs(target - progState.firstVisibleItemIndex) > 5) progState.scrollToItem(target)
             else progState.animateScrollToItem(target)
         }
     }
 
     LaunchedEffect(groupSel) {
-        val v = groupOptions.getOrNull(groupSel)?.value ?: return@LaunchedEffect
-        val chs = model.setGroupChannels(v)
+        // value == null — это «Все каналы», а не «ничего не выбрано»
+        val opt = groupOptions.getOrNull(groupSel) ?: return@LaunchedEffect
+        val chs = model.setGroupChannels(opt.value)
         val idx = chs.indexOfFirst { it.id == model.lastChannelId }.let { if (it >= 0) it else 0 }
         selCh = idx
-        selProg = 0
     }
 
     fun selectChannel(idx: Int) {
         val n = channels.size
         if (n == 0) return
         val clamped = idx.coerceIn(0, n - 1)
-        if (clamped != selCh) {
-            selCh = clamped
-            selProg = 0
-        }
+        if (clamped != selCh) selCh = clamped
     }
 
     fun jumpByDigits(digit: Int) {
-        digitBuf = (if (digitBuf.length >= 3) "" else digitBuf) + digit
+        digitBuf = (if (digitBuf.length >= 4) "" else digitBuf) + digit
         digitJob?.cancel()
         val want = digitBuf.toIntOrNull() ?: return
         val idx = channels.indexOfFirst { it.num == want }
@@ -236,14 +241,18 @@ fun GuideScreen(
                 // ---------- описание передачи по длинному OK ----------
                 if (detail != null) {
                     if (ev.type == KeyEventType.KeyDown) {
+                        if (isOk) okDown = true
                         when (code) {
                             KeyEvent.KEYCODE_DPAD_DOWN -> scope.launch { detailScroll.animateScrollBy(detailStep) }
                             KeyEvent.KEYCODE_DPAD_UP -> scope.launch { detailScroll.animateScrollBy(-detailStep) }
                             // ◄ / ► — пометить передачу в список «Посмотреть» (снять пометку)
-                            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> detail?.let { model.toggleWatchLater(it.title) }
+                            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT ->
+                                if (ev.nativeKeyEvent.repeatCount == 0) detail?.let { model.toggleWatchLater(it.title) }
                             KeyEvent.KEYCODE_BACK -> detail = null
                         }
                     } else if (isOk) {
+                        if (!okDown) return@onPreviewKeyEvent true
+                        okDown = false
                         if (detailFresh) detailFresh = false else detail = null
                     }
                     return@onPreviewKeyEvent true
@@ -253,6 +262,7 @@ fun GuideScreen(
                     val rc = ev.nativeKeyEvent.repeatCount
                     if (ev.type == KeyEventType.KeyDown) {
                         if (rc == 0) {
+                            okDown = true
                             centerLongFired = false
                             holdJob?.cancel()
                             holdJob = scope.launch {
@@ -267,6 +277,8 @@ fun GuideScreen(
                         }
                         return@onPreviewKeyEvent true
                     } else {
+                        if (!okDown) return@onPreviewKeyEvent true
+                        okDown = false
                         holdJob?.cancel(); holdJob = null
                         val held = centerLongFired
                         centerLongFired = false
@@ -283,7 +295,10 @@ fun GuideScreen(
                                 if (slot == null) {
                                     onPlay(ch, null, false)
                                 } else if (slot.end <= System.currentTimeMillis()) {
-                                    if (Archive.available(ch)) onPlay(ch, slot.prog, true)
+                                    val depthMs = ch.catchupDays.coerceAtLeast(1).toLong() * 86_400_000L
+                                    val inDepth = System.currentTimeMillis() - slot.prog.start <= depthMs
+                                    if (Archive.available(ch) && inDepth) onPlay(ch, slot.prog, true)
+                                    else if (Archive.available(ch)) model.syncError = "Передача глубже архива канала (${ch.catchupDays} дн.)"
                                     else model.syncError = "У канала нет архива"
                                 } else {
                                     onPlay(ch, slot.prog, false)
@@ -370,6 +385,8 @@ fun GuideScreen(
             }
     ) {
         Column(Modifier.fillMaxSize()) {
+            // ---------- гирлянда над шапкой ----------
+            GarlandBand(46)
             // ---------- шапка ----------
             Row(
                 Modifier.fillMaxWidth().height(48.dp).padding(start = 20.dp, end = 22.dp),
