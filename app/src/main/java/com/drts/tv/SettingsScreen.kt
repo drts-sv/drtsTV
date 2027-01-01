@@ -883,7 +883,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onAdd: () -> Unit, onSta
                                 trailing = "OK",
                             )
                         }
-                        6 -> {
+                        7 -> {
                             GroupTitle("drtsTV")
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 androidx.compose.foundation.Image(

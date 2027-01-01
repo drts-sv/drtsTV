@@ -29,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -105,6 +106,8 @@ fun GuideScreen(
     }
     var selCh by remember { mutableIntStateOf(-1) }
     var programs by remember { mutableStateOf<List<Program>>(emptyList()) }
+    // курсор в колонке передач; ставится на текущую передачу при загрузке списка передач
+    var selProg by remember { mutableIntStateOf(0) }
     var digitBuf by remember { mutableStateOf("") }
     var digitJob by remember { mutableStateOf<Job?>(null) }
     var detail by remember { mutableStateOf<Program?>(null) }
@@ -146,8 +149,21 @@ fun GuideScreen(
     LaunchedEffect(sel?.id, windowStart, model.epgVersion) {
         val chId = sel?.id ?: return@LaunchedEffect
         programs = emptyList()
-        programs = model.loadChannelPrograms(chId, windowStart, windowEnd)
+        val loaded = model.loadChannelPrograms(chId, windowStart, windowEnd)
+        programs = loaded
         guideReady = true
+        // курсор — на передачу, которая идёт сейчас (а не на первую в окне),
+        // и список сразу прокручивается к ней (после кадра, чтобы LazyColumn получил новые строки)
+        val slots = slotsFor(loaded, windowStart, windowEnd)
+        val w = System.currentTimeMillis()
+        val cur = slots.indexOfFirst { w in it.start until it.end }
+        val idx = (if (cur >= 0) cur else slots.indexOfFirst { it.end > w }.let { if (it >= 0) it else 0 })
+            .coerceIn(0, slots.lastIndex.coerceAtLeast(0))
+        selProg = idx
+        if (slots.isNotEmpty()) {
+            withFrameNanos { }
+            progState.scrollToItem((idx - 2).coerceAtLeast(0).coerceAtMost(slots.lastIndex))
+        }
     }
     LaunchedEffect(Unit) { focus.requestFocus() }
 
@@ -165,16 +181,6 @@ fun GuideScreen(
         slotsFor(programs, windowStart, windowEnd)
     }
 
-    // курсор в колонке передач: при входе, смене канала/группы/окна и после загрузки EPG
-    // всегда встаём на передачу, которая идёт сейчас (а не на первую в окне)
-    var selProg by remember(sel?.id, windowStart, programs) {
-        mutableIntStateOf(if (selSlots.isEmpty()) 0 else {
-            val w = System.currentTimeMillis()
-            val cur = selSlots.indexOfFirst { w in it.start until it.end }
-            val idx = if (cur >= 0) cur else selSlots.indexOfFirst { it.end > w }.let { if (it >= 0) it else 0 }
-            idx.coerceIn(0, selSlots.lastIndex)
-        })
-    }
 
     fun gridIndexForNow(): Int {
         val w = refTime
